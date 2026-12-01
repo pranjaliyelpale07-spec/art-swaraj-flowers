@@ -1,0 +1,91 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Admins allowlist: managed strictly via Firebase Admin SDK
+    match /admins/{adminId} {
+      allow read: if isOwner(adminId) || isAdmin();
+      allow write: if false;
+    }
+
+    // Customer profiles: owners can read/create/update basic fields without elevating roles
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == request.auth.uid
+        && !('role' in request.resource.data)
+        && !('isAdmin' in request.resource.data);
+      allow update: if isOwner(userId)
+        && request.resource.data.uid == resource.data.uid
+        && !('role' in request.resource.data)
+        && !('isAdmin' in request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Product catalog: public read, admin-only management
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Flower categories: public read, admin-only management
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Editable website CMS content: public read, admin-only write
+    match /siteContent/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Store delivery settings: public read for delivery eligibility check, admin-only write
+    match /adminSettings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Orders: created/verified via Cloud Functions (`validateDeliveryAndCreateOrder`),
+    // readable by owning customer or admins; admins can manage order/delivery status
+    match /orders/{orderId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
+      allow create: if false; // Enforced via trusted Cloud Function for distance, price & atomic stock validation
+      allow update: if isAdmin()
+        && request.resource.data.totalAmount == resource.data.totalAmount
+        && request.resource.data.customerId == resource.data.customerId
+        // Prevent client-side forging of Paid status unless verified via trusted payment webhook/function
+        && (
+          request.resource.data.paymentStatus == resource.data.paymentStatus ||
+          request.resource.data.paymentStatus in ['Pending', 'Refunded', 'Failed']
+        );
+      allow delete: if false;
+    }
+
+    // Shop Visit requests for customers outside the 20 KM delivery radius
+    match /shopVisits/{visitId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.visitStatus == 'Pending';
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+  }
+}

@@ -1,0 +1,2053 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  AlertTriangle,
+  Boxes,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Edit3,
+  Eye,
+  FileEdit,
+  Flower2,
+  FolderKanban,
+  IndianRupee,
+  LayoutDashboard,
+  LogOut,
+  MapPin,
+  Menu,
+  Navigation,
+  Package,
+  Plus,
+  RefreshCw,
+  Save,
+  Settings,
+  ShoppingBag,
+  Sparkles,
+  Store,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../Context/AuthContext';
+import { useStore } from '../Context/StoreContext';
+import { useToast } from '../Context/ToastContext';
+import {
+  BRAND_IMAGES,
+  CATEGORIES as STATIC_CATEGORIES,
+  DEFAULT_SITE_CONTENT,
+  PRODUCTS as STATIC_PRODUCTS,
+  formatINR,
+} from '../Data/products';
+import {
+  deleteCategoryFromFirestore,
+  deleteProductFromFirestore,
+  fetchAdminDashboardData,
+  saveCategoryInFirestore,
+  saveProductInFirestore,
+  saveShopSettings,
+  saveSiteContentInFirestore,
+  syncAllStarterDataToFirestore,
+  updateOrderStatusSecurely,
+  updateShopVisitStatus,
+} from '../Firebase/services';
+import SalesCharts from '../Components/admin/SalesCharts';
+import { usePageTitle } from '../Components/PageMeta';
+
+const TABS = [
+  { id: 'overview', label: 'Overview & Analytics', icon: LayoutDashboard },
+  { id: 'categories', label: 'Categories', icon: FolderKanban },
+  { id: 'products', label: 'Products', icon: Flower2 },
+  { id: 'cms', label: 'Website Content', icon: FileEdit },
+  { id: 'orders', label: 'Orders', icon: ShoppingBag },
+  { id: 'inventory', label: 'Inventory', icon: Boxes },
+  { id: 'payments', label: 'Payments', icon: CreditCard },
+  { id: 'customers', label: 'Customers', icon: Users },
+  { id: 'visits', label: 'Shop Visits', icon: Store },
+  { id: 'settings', label: 'Shop Location', icon: Settings },
+];
+
+const ORDER_STATUSES = [
+  'Pending',
+  'Accepted',
+  'Processing',
+  'Shipped',
+  'Delivered',
+  'Cancelled',
+  'Rejected',
+];
+
+const VISIT_STATUSES = ['Pending', 'Confirmed', 'Completed', 'Cancelled'];
+
+function formatTimestamp(ts) {
+  if (!ts) return '—';
+  const d =
+    typeof ts.toDate === 'function'
+      ? ts.toDate()
+      : ts.seconds
+        ? new Date(ts.seconds * 1000)
+        : new Date(ts);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+export default function AdminDashboard() {
+  usePageTitle(
+    'Admin Dashboard',
+    'ART SWARAJ FLOWERS administration, categories, products, website CMS, and 20 KM delivery settings.'
+  );
+  const { user, logout, isFirebaseConfigured } = useAuth();
+  const { refreshStore } = useStore();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
+
+  const [activeTab, setActiveTab] = useState('overview');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const autoSyncedRef = useRef(false);
+
+  const [orders, setOrders] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [shopVisits, setShopVisits] = useState([]);
+  const [selectedOrder, setSelectedOrder] = useState(null);
+  const [adminCategoryFilter, setAdminCategoryFilter] = useState('All');
+
+  // Product Form Modal
+  const [productModalOpen, setProductModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [imageFile, setImageFile] = useState(null);
+  const [productSaving, setProductSaving] = useState(false);
+  const [productForm, setProductForm] = useState({
+    name: '',
+    category: STATIC_CATEGORIES[0].name,
+    price: '',
+    discountPrice: '',
+    stock: '15',
+    stemsCount: '20 Luxury Stems',
+    vaseLife: '7–10 Days Fresh',
+    imageUrl: '',
+    description: '',
+    isFeatured: false,
+    isNewArrival: false,
+    isActive: true,
+  });
+
+  // Category Form Modal
+  const [categoryModalOpen, setCategoryModalOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState(null);
+  const [catImageFile, setCatImageFile] = useState(null);
+  const [catSaving, setCatSaving] = useState(false);
+  const [categoryForm, setCategoryForm] = useState({
+    name: '',
+    tagline: '',
+    description: '',
+    imageUrl: '',
+    order: '1',
+    isActive: true,
+  });
+
+  // Website CMS Form
+  const [cmsForm, setCmsForm] = useState({ ...DEFAULT_SITE_CONTENT });
+  const [savingCms, setSavingCms] = useState(false);
+
+  // Shop Settings Form
+  const [settingsForm, setSettingsForm] = useState({
+    shopName: 'ART SWARAJ FLOWERS',
+    shopAddress: '',
+    shopLatitude: '',
+    shopLongitude: '',
+    deliveryRadiusKm: '20',
+  });
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  const loadDashboard = useCallback(async () => {
+    if (!isFirebaseConfigured) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      let data = await fetchAdminDashboardData();
+
+      // Auto-sync starter categories, products & website CMS into Firestore on first admin load
+      if (
+        !autoSyncedRef.current &&
+        ((data.products || []).length === 0 ||
+          (data.categories || []).length === 0 ||
+          !data.siteContent)
+      ) {
+        autoSyncedRef.current = true;
+        await syncAllStarterDataToFirestore({
+          staticProducts: STATIC_PRODUCTS,
+          staticCategories: STATIC_CATEGORIES,
+          defaultSiteContent: DEFAULT_SITE_CONTENT,
+        });
+        data = await fetchAdminDashboardData();
+        await refreshStore();
+        showToast('All starter categories, products & website content synced to Firebase!');
+      }
+
+      setOrders(data.orders || []);
+      setProducts(data.products || []);
+      setCategories(data.categories || []);
+      setUsers(data.users || []);
+      setShopVisits(data.shopVisits || []);
+
+      if (data.siteContent) {
+        setCmsForm({ ...DEFAULT_SITE_CONTENT, ...data.siteContent });
+      }
+      if (data.settings) {
+        setSettingsForm({
+          shopName: data.settings.shopName || 'ART SWARAJ FLOWERS',
+          shopAddress: data.settings.shopAddress || '',
+          shopLatitude:
+            data.settings.shopLatitude !== undefined ? String(data.settings.shopLatitude) : '',
+          shopLongitude:
+            data.settings.shopLongitude !== undefined ? String(data.settings.shopLongitude) : '',
+          deliveryRadiusKm: String(data.settings.deliveryRadiusKm || 20),
+        });
+      }
+    } catch (err) {
+      showToast(err.message || 'Failed to load dashboard data from Firestore.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [isFirebaseConfigured, refreshStore, showToast]);
+
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
+
+  const metrics = useMemo(() => {
+    const activeOrders = orders.filter(
+      (o) => o.orderStatus !== 'Cancelled' && o.orderStatus !== 'Rejected'
+    );
+    const totalRevenue = activeOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+    const totalOrders = orders.length;
+    const totalFlowersSold = activeOrders.reduce(
+      (s, o) => s + (o.items || []).reduce((acc, it) => acc + Number(it.quantity || 0), 0),
+      0
+    );
+    const totalProducts = products.length;
+    const availableStock = products.reduce((s, p) => s + Number(p.stock || 0), 0);
+    const pendingPayments = activeOrders.filter((o) => o.paymentStatus === 'Pending').length;
+    const completedPayments = activeOrders.filter((o) => o.paymentStatus === 'Paid').length;
+    const visitRequestsCount = shopVisits.length;
+
+    return {
+      totalRevenue,
+      totalOrders,
+      totalFlowersSold,
+      totalProducts,
+      availableStock,
+      pendingPayments,
+      completedPayments,
+      visitRequestsCount,
+    };
+  }, [orders, products, shopVisits]);
+
+  const customerRows = useMemo(() => {
+    return users.map((u) => {
+      const custOrders = orders.filter((o) => o.customerId === u.uid);
+      const totalSpend = custOrders
+        .filter((o) => o.orderStatus !== 'Cancelled' && o.orderStatus !== 'Rejected')
+        .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+      return {
+        ...u,
+        totalOrders: custOrders.length,
+        totalSpend,
+      };
+    });
+  }, [users, orders]);
+
+  const filteredAdminProducts = useMemo(() => {
+    if (adminCategoryFilter === 'All') return products;
+    return products.filter(
+      (p) => (p.category || '').toLowerCase() === adminCategoryFilter.toLowerCase()
+    );
+  }, [products, adminCategoryFilter]);
+
+  const availableCategoryNames = useMemo(() => {
+    const list = categories.length ? categories : STATIC_CATEGORIES;
+    return list.map((c) => c.name);
+  }, [categories]);
+
+  const handleSyncAllStarterData = async () => {
+    setSyncingAll(true);
+    try {
+      await syncAllStarterDataToFirestore({
+        staticProducts: STATIC_PRODUCTS,
+        staticCategories: STATIC_CATEGORIES,
+        defaultSiteContent: DEFAULT_SITE_CONTENT,
+      });
+      showToast('Synced all categories, 16 products & website content to Firebase!');
+      await Promise.all([loadDashboard(), refreshStore()]);
+    } catch (err) {
+      showToast(err.message || 'Failed to sync starter catalog.', 'error');
+    } finally {
+      setSyncingAll(false);
+    }
+  };
+
+  // Category CRUD
+  const openAddCategoryModal = () => {
+    setEditingCategory(null);
+    setCatImageFile(null);
+    setCategoryForm({
+      name: '',
+      tagline: '',
+      description: '',
+      imageUrl: '',
+      order: String(categories.length + 1),
+      isActive: true,
+    });
+    setCategoryModalOpen(true);
+  };
+
+  const openEditCategoryModal = (cat) => {
+    setEditingCategory(cat);
+    setCatImageFile(null);
+    setCategoryForm({
+      name: cat.name || '',
+      tagline: cat.tagline || '',
+      description: cat.description || '',
+      imageUrl: cat.imageUrl || cat.image || '',
+      order: String(cat.order ?? 1),
+      isActive: cat.isActive !== false,
+    });
+    setCategoryModalOpen(true);
+  };
+
+  const handleSaveCategory = async (e) => {
+    e.preventDefault();
+    if (!categoryForm.name.trim()) {
+      showToast('Category name is required.', 'error');
+      return;
+    }
+    setCatSaving(true);
+    try {
+      await saveCategoryInFirestore(
+        {
+          id: editingCategory?.id,
+          ...categoryForm,
+        },
+        catImageFile
+      );
+      showToast(editingCategory ? 'Category updated in Firebase.' : 'New category added.');
+      setCategoryModalOpen(false);
+      await Promise.all([loadDashboard(), refreshStore()]);
+    } catch (err) {
+      showToast(err.message || 'Could not save category.', 'error');
+    } finally {
+      setCatSaving(false);
+    }
+  };
+
+  const handleDeleteCategory = async (cat) => {
+    if (!window.confirm(`Delete category "${cat.name}" from Firestore?`)) return;
+    try {
+      await deleteCategoryFromFirestore(cat.id);
+      showToast(`Deleted category "${cat.name}".`, 'info');
+      await Promise.all([loadDashboard(), refreshStore()]);
+    } catch (err) {
+      showToast(err.message || 'Could not delete category.', 'error');
+    }
+  };
+
+  // Product CRUD
+  const openAddProductModal = () => {
+    setEditingProduct(null);
+    setImageFile(null);
+    setProductForm({
+      name: '',
+      category: availableCategoryNames[0] || STATIC_CATEGORIES[0].name,
+      price: '',
+      discountPrice: '',
+      stock: '15',
+      stemsCount: '20 Luxury Stems',
+      vaseLife: '7–10 Days Fresh',
+      imageUrl: '',
+      description: '',
+      isFeatured: false,
+      isNewArrival: false,
+      isActive: true,
+    });
+    setProductModalOpen(true);
+  };
+
+  const openEditProductModal = (prod) => {
+    setEditingProduct(prod);
+    setImageFile(null);
+    setProductForm({
+      name: prod.name || '',
+      category: prod.category || availableCategoryNames[0] || STATIC_CATEGORIES[0].name,
+      price: String(prod.price || ''),
+      discountPrice: String(prod.discountPrice || prod.price || ''),
+      stock: String(prod.stock ?? 0),
+      stemsCount: prod.stemsCount || '20 Luxury Stems',
+      vaseLife: prod.vaseLife || '7–10 Days Fresh',
+      imageUrl: prod.imageUrl || prod.image || '',
+      description: prod.description || '',
+      isFeatured: Boolean(prod.isFeatured || prod.isBestSeller),
+      isNewArrival: Boolean(prod.isNewArrival),
+      isActive: prod.isActive !== false,
+    });
+    setProductModalOpen(true);
+  };
+
+  const handleSaveProduct = async (e) => {
+    e.preventDefault();
+    if (!productForm.name.trim() || !productForm.price) {
+      showToast('Product name and price are required.', 'error');
+      return;
+    }
+    setProductSaving(true);
+    try {
+      await saveProductInFirestore(
+        {
+          id: editingProduct?.id,
+          ...productForm,
+          soldCount: editingProduct?.soldCount || 0,
+        },
+        imageFile
+      );
+      showToast(editingProduct ? 'Flower updated cleanly.' : 'New flower added to catalog.');
+      setProductModalOpen(false);
+      await Promise.all([loadDashboard(), refreshStore()]);
+    } catch (err) {
+      showToast(err.message || 'Failed to save product.', 'error');
+    } finally {
+      setProductSaving(false);
+    }
+  };
+
+  const handleDeleteProduct = async (prod) => {
+    if (!window.confirm(`Delete "${prod.name}" from Firestore catalog?`)) return;
+    try {
+      await deleteProductFromFirestore(prod.id);
+      showToast(`Deleted "${prod.name}".`, 'info');
+      await Promise.all([loadDashboard(), refreshStore()]);
+    } catch (err) {
+      showToast(err.message || 'Could not delete product.', 'error');
+    }
+  };
+
+  const handleQuickRestock = async (prod, delta = 10) => {
+    try {
+      await saveProductInFirestore({
+        ...prod,
+        stock: Math.max(0, Number(prod.stock || 0) + delta),
+      });
+      showToast(`Updated stock for "${prod.name}".`);
+      await Promise.all([loadDashboard(), refreshStore()]);
+    } catch (err) {
+      showToast(err.message || 'Could not update stock.', 'error');
+    }
+  };
+
+  // Website CMS save
+  const handleSaveCms = async (e) => {
+    e.preventDefault();
+    setSavingCms(true);
+    try {
+      await saveSiteContentInFirestore(cmsForm);
+      showToast('Website content updated live across storefront!');
+      await refreshStore();
+    } catch (err) {
+      showToast(err.message || 'Failed to save website content.', 'error');
+    } finally {
+      setSavingCms(false);
+    }
+  };
+
+  const handleOrderStatusChange = async (orderId, nextStatus) => {
+    try {
+      await updateOrderStatusSecurely(orderId, nextStatus);
+      showToast(`Order #${orderId} updated to ${nextStatus}.`);
+      await Promise.all([loadDashboard(), refreshStore()]);
+    } catch (err) {
+      showToast(err.message || 'Failed to update order status.', 'error');
+    }
+  };
+
+  const handleVisitStatusChange = async (visitId, visitStatus) => {
+    try {
+      await updateShopVisitStatus(visitId, visitStatus);
+      showToast(`Shop visit updated to ${visitStatus}.`);
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message || 'Failed to update shop visit.', 'error');
+    }
+  };
+
+  const handleUseCurrentShopGps = () => {
+    if (!navigator.geolocation) {
+      showToast('Geolocation not supported in this browser.', 'error');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setSettingsForm((prev) => ({
+          ...prev,
+          shopLatitude: pos.coords.latitude.toFixed(6),
+          shopLongitude: pos.coords.longitude.toFixed(6),
+        }));
+        showToast('Shop GPS coordinates captured.');
+      },
+      (err) => showToast(err.message || 'Could not get GPS coordinates.', 'error')
+    );
+  };
+
+  const handleFindShopCoordsFromAddress = async () => {
+    if (!settingsForm.shopAddress.trim() || settingsForm.shopAddress.trim().length < 4) {
+      showToast('Please enter your shop city or street address first.', 'error');
+      return;
+    }
+    try {
+      const resp = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+          `${settingsForm.shopAddress.trim()}, India`
+        )}`
+      );
+      const data = await resp.json();
+      if (Array.isArray(data) && data.length > 0) {
+        setSettingsForm((prev) => ({
+          ...prev,
+          shopLatitude: Number(data[0].lat).toFixed(6),
+          shopLongitude: Number(data[0].lon).toFixed(6),
+        }));
+        showToast('Coordinates found from your shop address!');
+      } else {
+        showToast('Could not locate exact address. Try entering city name or use GPS.', 'info');
+      }
+    } catch {
+      showToast('Address lookup failed. Use Current Shop GPS or enter manually.', 'error');
+    }
+  };
+
+  const handleSaveShopSettings = async (e) => {
+    e.preventDefault();
+    const lat = Number(settingsForm.shopLatitude);
+    const lng = Number(settingsForm.shopLongitude);
+    if (!settingsForm.shopAddress.trim() || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      showToast('Enter actual shop address, latitude, and longitude.', 'error');
+      return;
+    }
+    setSavingSettings(true);
+    try {
+      await saveShopSettings(settingsForm);
+      showToast('Shop location and 20 KM delivery settings saved.');
+      await Promise.all([loadDashboard(), refreshStore()]);
+    } catch (err) {
+      showToast(err.message || 'Failed to save shop settings.', 'error');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleAdminLogout = async () => {
+    await logout();
+    navigate('/admin/login');
+  };
+
+  const kpiCards = [
+    { label: 'Total Revenue', value: formatINR(metrics.totalRevenue), icon: IndianRupee },
+    { label: 'Total Orders', value: metrics.totalOrders, icon: ShoppingBag },
+    { label: 'Total Flowers Sold', value: metrics.totalFlowersSold, icon: Flower2 },
+    { label: 'Total Products', value: metrics.totalProducts, icon: Package },
+    { label: 'Available Stock', value: metrics.availableStock, icon: Boxes },
+    { label: 'Pending Payments', value: metrics.pendingPayments, icon: Clock },
+    { label: 'Completed Payments', value: metrics.completedPayments, icon: CheckCircle2 },
+    { label: 'Shop Visit Requests', value: metrics.visitRequestsCount, icon: Store },
+  ];
+
+  return (
+    <div className="relative min-h-screen bg-[#FFF9F2]">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 opacity-18 bg-cover bg-center"
+        style={{ backgroundImage: `url(${BRAND_IMAGES.heroMain})` }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 bg-gradient-to-br from-[#FFF9F2]/92 via-[#F8DDE5]/65 to-white/92 backdrop-blur-[2px]"
+      />
+
+      <div className="relative z-10 flex min-h-screen">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex lg:w-68 lg:flex-col border-r border-[#F0D6DF] bg-white/80 backdrop-blur-xl p-5">
+          <Link to="/" className="flex items-center gap-2.5 pb-6 border-b border-[#F0D6DF]">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#F8DDE5] text-[#D96C91]">
+              <Flower2 className="h-5 w-5" />
+            </span>
+            <div className="leading-none">
+              <p className="font-display text-lg font-semibold tracking-widest text-[#352A2A]">
+                ART SWARAJ
+              </p>
+              <p className="text-[10px] uppercase tracking-[0.2em] text-[#D96C91] font-semibold">
+                Admin Atelier
+              </p>
+            </div>
+          </Link>
+
+          <nav className="mt-5 flex-1 space-y-1 overflow-y-auto pr-1">
+            {TABS.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex w-full items-center gap-3 rounded-2xl px-4 py-2.5 text-left text-sm font-medium transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#D96C91] text-white shadow-md shadow-[#D96C91]/20'
+                      : 'text-[#352A2A] hover:bg-[#FFF9F2]'
+                  }`}
+                >
+                  <Icon className={`h-4 w-4 ${active ? 'text-white' : 'text-[#D96C91]'}`} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="mt-4 border-t border-[#F0D6DF] pt-4 space-y-2">
+            <p className="truncate text-xs text-[#6E5B5B] px-2">{user?.email}</p>
+            <button
+              type="button"
+              onClick={handleAdminLogout}
+              className="flex w-full items-center gap-2 rounded-2xl border border-[#F0D6DF] bg-white px-4 py-2.5 text-xs font-semibold text-red-600 hover:bg-red-50 cursor-pointer"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </aside>
+
+        {/* Mobile Sidebar Drawer */}
+        <AnimatePresence>
+          {mobileSidebarOpen && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-50 bg-[#352A2A]/45 backdrop-blur-xs lg:hidden"
+              onClick={() => setMobileSidebarOpen(false)}
+            >
+              <motion.aside
+                initial={{ x: -280 }}
+                animate={{ x: 0 }}
+                exit={{ x: -280 }}
+                onClick={(e) => e.stopPropagation()}
+                className="flex h-full w-72 flex-col bg-white p-5 shadow-2xl"
+              >
+                <div className="flex items-center justify-between border-b border-[#F0D6DF] pb-4">
+                  <span className="font-display text-xl font-semibold text-[#352A2A]">
+                    Admin Menu
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileSidebarOpen(false)}
+                    className="rounded-full p-2 text-[#6E5B5B]"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+                <nav className="mt-5 flex-1 space-y-1.5 overflow-y-auto">
+                  {TABS.map((tab) => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(tab.id);
+                          setMobileSidebarOpen(false);
+                        }}
+                        className={`flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium ${
+                          active ? 'bg-[#D96C91] text-white' : 'text-[#352A2A]'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4" />
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+                <button
+                  type="button"
+                  onClick={handleAdminLogout}
+                  className="mt-4 flex items-center gap-2 rounded-2xl border border-[#F0D6DF] px-4 py-3 text-xs font-semibold text-red-600"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>Sign Out</span>
+                </button>
+              </motion.aside>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Main Content */}
+        <div className="flex-1 min-w-0">
+          <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-[#F0D6DF] bg-white/80 backdrop-blur-md px-4 py-3.5 sm:px-8">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen(true)}
+                aria-label="Open admin sidebar"
+                className="rounded-full border border-[#F0D6DF] bg-white p-2 text-[#352A2A] lg:hidden"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+              <div>
+                <h1 className="font-display text-xl sm:text-2xl font-semibold text-[#352A2A]">
+                  {TABS.find((t) => t.id === activeTab)?.label}
+                </h1>
+                <p className="text-[11px] text-[#6E5B5B]">
+                  {categories.length} Categories &bull; {products.length} Products in Firebase
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSyncAllStarterData}
+                disabled={syncingAll}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-3.5 py-2 text-xs font-semibold text-[#D96C91] hover:border-[#D96C91] cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  {syncingAll ? 'Syncing...' : 'Sync Starter Data'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={loadDashboard}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF] bg-white px-3.5 py-2 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#D96C91] ${loading ? 'animate-spin' : ''}`}
+                />
+                <span className="hidden sm:inline">Refresh</span>
+              </button>
+              <Link
+                to="/"
+                className="rounded-full bg-[#352A2A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#D96C91] transition-colors"
+              >
+                View Store
+              </Link>
+            </div>
+          </header>
+
+          <main className="p-4 sm:p-8 space-y-8">
+            {!isFirebaseConfigured && (
+              <div className="rounded-3xl border border-amber-200 bg-amber-50/95 p-5 text-xs sm:text-sm text-amber-900 shadow-sm">
+                Firebase environment variables are not configured. Connect your Firebase project in{' '}
+                <code className="rounded bg-amber-100 px-1">.env</code> to load live orders,
+                inventory, customers, and analytics.
+              </div>
+            )}
+
+            {/* OVERVIEW & ANALYTICS */}
+            {activeTab === 'overview' && (
+              <motion.div
+                key="overview"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="space-y-8"
+              >
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                  {kpiCards.map((card, idx) => {
+                    const Icon = card.icon;
+                    return (
+                      <motion.div
+                        key={card.label}
+                        initial={{ opacity: 0, y: 14 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ delay: idx * 0.04 }}
+                        className="rounded-3xl border border-[#F0D6DF] bg-white/85 p-5 backdrop-blur-md shadow-sm hover:-translate-y-0.5 transition-transform"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-[#6E5B5B]">{card.label}</span>
+                          <span className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[#F8DDE5] text-[#D96C91]">
+                            <Icon className="h-4.5 w-4.5" />
+                          </span>
+                        </div>
+                        <p className="mt-3 font-display text-3xl font-bold text-[#352A2A]">
+                          {card.value}
+                        </p>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+
+                <SalesCharts orders={orders} products={products} />
+              </motion.div>
+            )}
+
+            {/* CATEGORIES MANAGEMENT */}
+            {activeTab === 'categories' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                      Flower Categories ({categories.length})
+                    </h2>
+                    <p className="text-xs text-[#6E5B5B]">
+                      All categories stored in Firebase <code className="rounded bg-white px-1">categories/</code> — changes update Home, Shop, Navbar &amp; Footer.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openAddCategoryModal}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#D96C91] px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#B84D72] cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add New Category
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
+                  {categories.map((cat) => {
+                    const countInCat = products.filter(
+                      (p) => (p.category || '').toLowerCase() === (cat.name || '').toLowerCase()
+                    ).length;
+                    return (
+                      <div
+                        key={cat.id}
+                        className="flex flex-col overflow-hidden rounded-3xl border border-[#F0D6DF] bg-white/90 shadow-sm"
+                      >
+                        <div className="relative aspect-[4/3] w-full bg-[#FFF9F2]">
+                          {cat.imageUrl || cat.image ? (
+                            <img
+                              src={cat.imageUrl || cat.image}
+                              alt={cat.name}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : null}
+                          <span className="absolute left-3 top-3 rounded-full bg-white/90 px-2.5 py-1 text-[10px] font-semibold text-[#352A2A]">
+                            #{cat.order ?? 1} &bull; {countInCat} items
+                          </span>
+                          <span
+                            className={`absolute right-3 top-3 rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                              cat.isActive !== false
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-gray-200 text-gray-700'
+                            }`}
+                          >
+                            {cat.isActive !== false ? 'Active' : 'Hidden'}
+                          </span>
+                        </div>
+                        <div className="flex flex-1 flex-col justify-between p-4">
+                          <div>
+                            <h3 className="font-display text-xl font-semibold text-[#352A2A]">
+                              {cat.name}
+                            </h3>
+                            <p className="mt-1 text-xs text-[#6E5B5B] line-clamp-2">
+                              {cat.tagline || cat.description}
+                            </p>
+                          </div>
+                          <div className="mt-4 flex justify-end gap-2 border-t border-[#F0D6DF]/70 pt-3">
+                            <button
+                              type="button"
+                              onClick={() => openEditCategoryModal(cat)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-1.5 text-xs font-semibold text-[#352A2A] cursor-pointer"
+                            >
+                              <Edit3 className="h-3.5 w-3.5 text-[#D96C91]" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCategory(cat)}
+                              className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* PRODUCTS MANAGEMENT */}
+            {activeTab === 'products' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                      Floral Catalog ({filteredAdminProducts.length} / {products.length})
+                    </h2>
+                    <p className="text-xs text-[#6E5B5B]">
+                      All products stored in Firebase <code className="rounded bg-white px-1">products/</code>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openAddProductModal}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#D96C91] px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#B84D72] cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add New Flower
+                  </button>
+                </div>
+
+                {/* Category filter pills inside Admin */}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAdminCategoryFilter('All')}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                      adminCategoryFilter === 'All'
+                        ? 'bg-[#D96C91] text-white'
+                        : 'border border-[#F0D6DF] bg-white text-[#352A2A]'
+                    }`}
+                  >
+                    All Categories
+                  </button>
+                  {availableCategoryNames.map((catName) => (
+                    <button
+                      key={catName}
+                      type="button"
+                      onClick={() => setAdminCategoryFilter(catName)}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                        adminCategoryFilter === catName
+                          ? 'bg-[#D96C91] text-white'
+                          : 'border border-[#F0D6DF] bg-white text-[#352A2A]'
+                      }`}
+                    >
+                      {catName}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
+                  {filteredAdminProducts.map((prod) => (
+                    <div
+                      key={prod.id}
+                      className="flex flex-col overflow-hidden rounded-3xl border border-[#F0D6DF] bg-white/90 p-4 shadow-sm"
+                    >
+                      <div className="flex gap-4">
+                        <img
+                          src={prod.imageUrl || prod.image}
+                          alt={prod.name}
+                          className="h-24 w-20 shrink-0 rounded-2xl object-cover bg-[#FFF9F2]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#D96C91]">
+                            {prod.category}
+                          </span>
+                          <h3 className="font-display text-lg font-semibold text-[#352A2A] truncate">
+                            {prod.name}
+                          </h3>
+                          <div className="mt-1 flex items-baseline gap-2">
+                            <span className="text-sm font-bold text-[#352A2A]">
+                              {formatINR(prod.discountPrice || prod.price)}
+                            </span>
+                            {Number(prod.price) > Number(prod.discountPrice || prod.price) && (
+                              <span className="text-xs text-[#6E5B5B] line-through">
+                                {formatINR(prod.price)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-[#6E5B5B]">
+                            Stock: <strong>{prod.stock ?? 0}</strong> &bull; Sold:{' '}
+                            <strong>{prod.soldCount ?? 0}</strong>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#F0D6DF]/70 pt-3">
+                        <span className="text-[11px] font-semibold text-[#6E5B5B]">
+                          {prod.isFeatured ? 'Featured' : 'Standard'} &bull;{' '}
+                          {prod.isActive !== false ? 'Active' : 'Hidden'}
+                        </span>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditProductModal(prod)}
+                            className="inline-flex items-center gap-1 rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-1.5 text-xs font-semibold text-[#352A2A] cursor-pointer"
+                          >
+                            <Edit3 className="h-3.5 w-3.5 text-[#D96C91]" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProduct(prod)}
+                            className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* WEBSITE CONTENT CMS */}
+            {activeTab === 'cms' && (
+              <form
+                onSubmit={handleSaveCms}
+                className="max-w-4xl rounded-3xl border border-[#F0D6DF] bg-white/90 p-6 sm:p-8 backdrop-blur-md shadow-sm space-y-6"
+              >
+                <div>
+                  <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                    Live Website Content Editor (CMS)
+                  </h2>
+                  <p className="text-xs text-[#6E5B5B]">
+                    Edit any headline, announcement banner, hero image, About Us story, or contact
+                    info — saved in Firebase <code className="rounded bg-[#FFF9F2] px-1">siteContent/main</code>.
+                  </p>
+                </div>
+
+                {/* Brand & Announcement */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 border-t border-[#F0D6DF] pt-5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Announcement Bar Text
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.announcementText}
+                      onChange={(e) => setCmsForm({ ...cmsForm, announcementText: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">Brand Name</label>
+                    <input
+                      type="text"
+                      value={cmsForm.brandTitle}
+                      onChange={(e) => setCmsForm({ ...cmsForm, brandTitle: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Brand Subtitle
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.brandSubtitle}
+                      onChange={(e) => setCmsForm({ ...cmsForm, brandSubtitle: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                {/* Hero Section */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 border-t border-[#F0D6DF] pt-5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">Hero Badge</label>
+                    <input
+                      type="text"
+                      value={cmsForm.heroBadge}
+                      onChange={(e) => setCmsForm({ ...cmsForm, heroBadge: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Hero Heading
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.heroHeading}
+                      onChange={(e) => setCmsForm({ ...cmsForm, heroHeading: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Hero Subtitle
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.heroSubtitle}
+                      onChange={(e) => setCmsForm({ ...cmsForm, heroSubtitle: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Hero Image URL
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.heroImageUrl}
+                      onChange={(e) => setCmsForm({ ...cmsForm, heroImageUrl: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Hero Description
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={cmsForm.heroDescription}
+                      onChange={(e) => setCmsForm({ ...cmsForm, heroDescription: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Primary Button Text
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.heroButtonText}
+                      onChange={(e) => setCmsForm({ ...cmsForm, heroButtonText: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Highlight Card Title
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.heroCardTitle}
+                      onChange={(e) => setCmsForm({ ...cmsForm, heroCardTitle: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                {/* About & Contact */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 border-t border-[#F0D6DF] pt-5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      About Page Heading
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.aboutHeading}
+                      onChange={(e) => setCmsForm({ ...cmsForm, aboutHeading: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      About Image URL
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.aboutImageUrl}
+                      onChange={(e) => setCmsForm({ ...cmsForm, aboutImageUrl: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      About Story Paragraph 1
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={cmsForm.aboutParagraph1}
+                      onChange={(e) => setCmsForm({ ...cmsForm, aboutParagraph1: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Contact Email
+                    </label>
+                    <input
+                      type="email"
+                      value={cmsForm.contactEmail}
+                      onChange={(e) => setCmsForm({ ...cmsForm, contactEmail: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Atelier Hours
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsForm.contactHours}
+                      onChange={(e) => setCmsForm({ ...cmsForm, contactHours: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Footer Tagline
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={cmsForm.footerTagline}
+                      onChange={(e) => setCmsForm({ ...cmsForm, footerTagline: e.target.value })}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingCms}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#D96C91] px-7 py-3.5 text-sm font-semibold text-white shadow-md hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>{savingCms ? 'Saving Changes...' : 'Save Website Content'}</span>
+                </button>
+              </form>
+            )}
+
+            {/* ORDERS MANAGEMENT */}
+            {activeTab === 'orders' && (
+              <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
+                <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                  Customer Orders ({orders.length})
+                </h2>
+                {orders.length === 0 ? (
+                  <p className="mt-4 text-sm text-[#6E5B5B]">No orders recorded in Firestore yet.</p>
+                ) : (
+                  <div className="mt-5 overflow-x-auto">
+                    <table className="w-full min-w-[920px] text-left text-xs sm:text-sm">
+                      <thead>
+                        <tr className="border-b border-[#F0D6DF] text-[11px] uppercase tracking-wider text-[#6E5B5B]">
+                          <th className="py-3 pr-3">Order ID</th>
+                          <th className="py-3 pr-3">Customer</th>
+                          <th className="py-3 pr-3">Address</th>
+                          <th className="py-3 pr-3">Flowers &amp; Qty</th>
+                          <th className="py-3 pr-3">Total</th>
+                          <th className="py-3 pr-3">Payment</th>
+                          <th className="py-3 pr-3">Date</th>
+                          <th className="py-3 pr-3">Delivery Status</th>
+                          <th className="py-3">Details</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0D6DF]/60">
+                        {orders.map((order) => {
+                          const totalQty = (order.items || []).reduce(
+                            (s, i) => s + Number(i.quantity || 0),
+                            0
+                          );
+                          return (
+                            <tr key={order.id}>
+                              <td className="py-3.5 pr-3 font-mono text-xs font-semibold text-[#352A2A]">
+                                #{order.id.slice(0, 8)}
+                              </td>
+                              <td className="py-3.5 pr-3">
+                                <p className="font-semibold text-[#352A2A]">{order.customerName}</p>
+                                <p className="text-xs text-[#6E5B5B]">{order.customerPhone}</p>
+                              </td>
+                              <td className="py-3.5 pr-3 max-w-[200px] truncate text-xs text-[#6E5B5B]">
+                                {order.deliveryAddress} ({order.distanceKm} km)
+                              </td>
+                              <td className="py-3.5 pr-3 text-xs text-[#352A2A]">
+                                {(order.items || []).map((it) => it.name).join(', ')} ({totalQty})
+                              </td>
+                              <td className="py-3.5 pr-3 font-semibold text-[#352A2A]">
+                                {formatINR(order.totalAmount)}
+                              </td>
+                              <td className="py-3.5 pr-3">
+                                <span className="rounded-full bg-[#FFF9F2] border border-[#F0D6DF] px-2.5 py-1 text-xs font-semibold">
+                                  {order.paymentStatus}
+                                </span>
+                              </td>
+                              <td className="py-3.5 pr-3 text-xs text-[#6E5B5B]">
+                                {formatTimestamp(order.createdAt)}
+                              </td>
+                              <td className="py-3.5 pr-3">
+                                <select
+                                  value={order.orderStatus}
+                                  onChange={(e) => handleOrderStatusChange(order.id, e.target.value)}
+                                  className="rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-1.5 text-xs font-semibold text-[#352A2A] cursor-pointer"
+                                >
+                                  {ORDER_STATUSES.map((st) => (
+                                    <option key={st} value={st}>
+                                      {st}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="py-3.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedOrder(order)}
+                                  className="inline-flex items-center gap-1 rounded-full bg-[#F8DDE5] px-3 py-1.5 text-xs font-semibold text-[#352A2A] cursor-pointer"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                  View
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* INVENTORY MANAGEMENT */}
+            {activeTab === 'inventory' && (
+              <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
+                <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                  Live Stock &amp; Inventory
+                </h2>
+                <div className="mt-5 overflow-x-auto">
+                  <table className="w-full min-w-[680px] text-left text-xs sm:text-sm">
+                    <thead>
+                      <tr className="border-b border-[#F0D6DF] text-[11px] uppercase tracking-wider text-[#6E5B5B]">
+                        <th className="py-3 pr-4">Flower Name</th>
+                        <th className="py-3 pr-4">Total Stock</th>
+                        <th className="py-3 pr-4">Sold Quantity</th>
+                        <th className="py-3 pr-4">Remaining Stock</th>
+                        <th className="py-3 pr-4">Alert</th>
+                        <th className="py-3">Quick Restock</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0D6DF]/60">
+                      {products.map((prod) => {
+                        const remaining = Number(prod.stock || 0);
+                        const sold = Number(prod.soldCount || 0);
+                        const lowStock = remaining <= 5;
+                        return (
+                          <tr key={prod.id}>
+                            <td className="py-3.5 pr-4 font-semibold text-[#352A2A]">{prod.name}</td>
+                            <td className="py-3.5 pr-4">{remaining + sold}</td>
+                            <td className="py-3.5 pr-4">{sold}</td>
+                            <td className="py-3.5 pr-4 font-bold">{remaining}</td>
+                            <td className="py-3.5 pr-4">
+                              {lowStock ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                                  <AlertTriangle className="h-3.5 w-3.5" />
+                                  Low Stock
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                                  Healthy
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5">
+                              <button
+                                type="button"
+                                onClick={() => handleQuickRestock(prod, 10)}
+                                className="rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-1 text-xs font-semibold text-[#D96C91] hover:border-[#D96C91] cursor-pointer"
+                              >
+                                +10 Stems
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* PAYMENT MANAGEMENT */}
+            {activeTab === 'payments' && (
+              <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                    Payment Ledger
+                  </h2>
+                  <span className="rounded-full bg-[#FFF9F2] border border-[#F0D6DF] px-3 py-1 text-xs font-medium text-[#6E5B5B]">
+                    Paid statuses require server-side verification
+                  </span>
+                </div>
+
+                {orders.length === 0 ? (
+                  <p className="text-sm text-[#6E5B5B]">No payment records yet.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[720px] text-left text-xs sm:text-sm">
+                      <thead>
+                        <tr className="border-b border-[#F0D6DF] text-[11px] uppercase tracking-wider text-[#6E5B5B]">
+                          <th className="py-3 pr-4">Customer Name</th>
+                          <th className="py-3 pr-4">Order ID</th>
+                          <th className="py-3 pr-4">Total Amount</th>
+                          <th className="py-3 pr-4">Amount Paid</th>
+                          <th className="py-3 pr-4">Remaining Amount</th>
+                          <th className="py-3">Payment Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0D6DF]/60">
+                        {orders.map((order) => (
+                          <tr key={order.id}>
+                            <td className="py-3.5 pr-4 font-semibold text-[#352A2A]">
+                              {order.customerName}
+                            </td>
+                            <td className="py-3.5 pr-4 font-mono text-xs">#{order.id.slice(0, 8)}</td>
+                            <td className="py-3.5 pr-4 font-semibold">
+                              {formatINR(order.totalAmount)}
+                            </td>
+                            <td className="py-3.5 pr-4 text-emerald-700 font-semibold">
+                              {formatINR(order.amountPaid || 0)}
+                            </td>
+                            <td className="py-3.5 pr-4 text-[#D96C91] font-semibold">
+                              {formatINR(order.remainingAmount ?? order.totalAmount)}
+                            </td>
+                            <td className="py-3.5">
+                              <span className="rounded-full bg-[#FFF9F2] border border-[#F0D6DF] px-3 py-1 text-xs font-semibold text-[#352A2A]">
+                                {order.paymentStatus}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* CUSTOMER MANAGEMENT */}
+            {activeTab === 'customers' && (
+              <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
+                <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                  Registered Customers ({customerRows.length})
+                </h2>
+                {customerRows.length === 0 ? (
+                  <p className="mt-4 text-sm text-[#6E5B5B]">No registered customer accounts yet.</p>
+                ) : (
+                  <div className="mt-5 overflow-x-auto">
+                    <table className="w-full min-w-[700px] text-left text-xs sm:text-sm">
+                      <thead>
+                        <tr className="border-b border-[#F0D6DF] text-[11px] uppercase tracking-wider text-[#6E5B5B]">
+                          <th className="py-3 pr-4">Customer Name</th>
+                          <th className="py-3 pr-4">Email</th>
+                          <th className="py-3 pr-4">Phone</th>
+                          <th className="py-3 pr-4">Total Orders</th>
+                          <th className="py-3 pr-4">Total Purchase Amount</th>
+                          <th className="py-3">Registration Date</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0D6DF]/60">
+                        {customerRows.map((c) => (
+                          <tr key={c.id || c.uid}>
+                            <td className="py-3.5 pr-4 font-semibold text-[#352A2A]">{c.name}</td>
+                            <td className="py-3.5 pr-4 text-[#6E5B5B]">{c.email}</td>
+                            <td className="py-3.5 pr-4 text-[#6E5B5B]">{c.phone || '—'}</td>
+                            <td className="py-3.5 pr-4 font-semibold">{c.totalOrders}</td>
+                            <td className="py-3.5 pr-4 font-semibold text-[#D96C91]">
+                              {formatINR(c.totalSpend)}
+                            </td>
+                            <td className="py-3.5 text-xs text-[#6E5B5B]">
+                              {formatTimestamp(c.createdAt)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* SHOP VISIT MANAGEMENT */}
+            {activeTab === 'visits' && (
+              <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
+                <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                  Out-of-Radius Shop Visit Requests ({shopVisits.length})
+                </h2>
+                {shopVisits.length === 0 ? (
+                  <p className="mt-4 text-sm text-[#6E5B5B]">
+                    No shop visit requests submitted yet.
+                  </p>
+                ) : (
+                  <div className="mt-5 overflow-x-auto">
+                    <table className="w-full min-w-[760px] text-left text-xs sm:text-sm">
+                      <thead>
+                        <tr className="border-b border-[#F0D6DF] text-[11px] uppercase tracking-wider text-[#6E5B5B]">
+                          <th className="py-3 pr-4">Customer Name</th>
+                          <th className="py-3 pr-4">Phone Number</th>
+                          <th className="py-3 pr-4">Selected Flowers</th>
+                          <th className="py-3 pr-4">Quantity</th>
+                          <th className="py-3 pr-4">Visit Date</th>
+                          <th className="py-3">Visit Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0D6DF]/60">
+                        {shopVisits.map((visit) => {
+                          const totalQty = (visit.selectedProducts || []).reduce(
+                            (s, p) => s + Number(p.quantity || 0),
+                            0
+                          );
+                          return (
+                            <tr key={visit.id}>
+                              <td className="py-3.5 pr-4 font-semibold text-[#352A2A]">
+                                {visit.customerName}
+                              </td>
+                              <td className="py-3.5 pr-4 text-[#6E5B5B]">{visit.phone}</td>
+                              <td className="py-3.5 pr-4 text-xs text-[#352A2A]">
+                                {(visit.selectedProducts || []).map((p) => p.name).join(', ')}
+                              </td>
+                              <td className="py-3.5 pr-4 font-semibold">{totalQty}</td>
+                              <td className="py-3.5 pr-4 text-xs text-[#6E5B5B]">
+                                {visit.visitDate || '—'}
+                              </td>
+                              <td className="py-3.5">
+                                <select
+                                  value={visit.visitStatus}
+                                  onChange={(e) =>
+                                    handleVisitStatusChange(visit.id, e.target.value)
+                                  }
+                                  className="rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-1.5 text-xs font-semibold text-[#352A2A] cursor-pointer"
+                                >
+                                  {VISIT_STATUSES.map((st) => (
+                                    <option key={st} value={st}>
+                                      {st}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* SHOP LOCATION & 20 KM DELIVERY SETTINGS */}
+            {activeTab === 'settings' && (
+              <form
+                onSubmit={handleSaveShopSettings}
+                className="max-w-2xl rounded-3xl border border-[#F0D6DF] bg-white/90 p-6 sm:p-8 backdrop-blur-md shadow-sm space-y-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                      Shop Location &amp; 20 KM Delivery Settings
+                    </h2>
+                    <p className="text-xs text-[#6E5B5B]">
+                      Configure your actual boutique coordinates for Haversine delivery checks.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleUseCurrentShopGps}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#F8DDE5] px-4 py-2 text-xs font-semibold text-[#352A2A] hover:bg-[#D96C91] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Navigation className="h-3.5 w-3.5" />
+                      Use Current Shop GPS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleFindShopCoordsFromAddress}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF] bg-white px-4 py-2 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] transition-colors cursor-pointer"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-[#D96C91]" />
+                      Find From Address
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Shop Name</label>
+                  <input
+                    type="text"
+                    value={settingsForm.shopName}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, shopName: e.target.value })}
+                    className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">
+                    Actual Shop Address *
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={settingsForm.shopAddress}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, shopAddress: e.target.value })
+                    }
+                    placeholder="Enter your real storefront street address and city"
+                    className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Shop Latitude *
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      required
+                      value={settingsForm.shopLatitude}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, shopLatitude: e.target.value })
+                      }
+                      placeholder="Latitude"
+                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Shop Longitude *
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      required
+                      value={settingsForm.shopLongitude}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, shopLongitude: e.target.value })
+                      }
+                      placeholder="Longitude"
+                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Radius (KM)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100"
+                      value={settingsForm.deliveryRadiusKm}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, deliveryRadiusKm: e.target.value })
+                      }
+                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#D96C91] px-7 py-3.5 text-sm font-semibold text-white shadow-md hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>{savingSettings ? 'Saving...' : 'Save Store Configuration'}</span>
+                </button>
+              </form>
+            )}
+          </main>
+        </div>
+      </div>
+
+      {/* Add / Edit Category Modal */}
+      <AnimatePresence>
+        {categoryModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#352A2A]/50 p-4 backdrop-blur-xs"
+          >
+            <motion.form
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              onSubmit={handleSaveCategory}
+              className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-[2rem] border border-[#F0D6DF] bg-white p-6 sm:p-8 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                  {editingCategory ? 'Edit Category' : 'Add New Category'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setCategoryModalOpen(false)}
+                  className="rounded-full p-2 text-[#6E5B5B]"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#352A2A]">Category Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={categoryForm.name}
+                  onChange={(e) => setCategoryForm({ ...categoryForm, name: e.target.value })}
+                  className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Tagline</label>
+                  <input
+                    type="text"
+                    value={categoryForm.tagline}
+                    onChange={(e) => setCategoryForm({ ...categoryForm, tagline: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Display Order</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={categoryForm.order}
+                    onChange={(e) => setCategoryForm({ ...categoryForm, order: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#352A2A]">
+                  Image URL or File
+                </label>
+                <div className="mt-1 flex flex-col gap-2 sm:flex-row">
+                  <label className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] px-4 py-2.5 text-xs font-semibold text-[#352A2A] cursor-pointer">
+                    <Upload className="h-4 w-4 text-[#D96C91]" />
+                    <span>{catImageFile ? catImageFile.name : 'Choose File'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => setCatImageFile(e.target.files?.[0] || null)}
+                      className="sr-only"
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={categoryForm.imageUrl}
+                    onChange={(e) => setCategoryForm({ ...categoryForm, imageUrl: e.target.value })}
+                    placeholder="https://..."
+                    className="flex-1 rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#352A2A]">Description</label>
+                <textarea
+                  rows={2}
+                  value={categoryForm.description}
+                  onChange={(e) =>
+                    setCategoryForm({ ...categoryForm, description: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#352A2A]">
+                <input
+                  type="checkbox"
+                  checked={categoryForm.isActive}
+                  onChange={(e) => setCategoryForm({ ...categoryForm, isActive: e.target.checked })}
+                  className="accent-[#D96C91]"
+                />
+                Show Category on Storefront
+              </label>
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCategoryModalOpen(false)}
+                  className="rounded-full border border-[#F0D6DF] px-5 py-2.5 text-xs font-semibold text-[#6E5B5B]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={catSaving}
+                  className="rounded-full bg-[#D96C91] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
+                >
+                  {catSaving ? 'Saving...' : 'Save Category'}
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Add / Edit Product Modal */}
+      <AnimatePresence>
+        {productModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#352A2A]/50 p-4 backdrop-blur-xs"
+          >
+            <motion.form
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              onSubmit={handleSaveProduct}
+              className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-[2rem] border border-[#F0D6DF] bg-white p-6 sm:p-8 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                  {editingProduct ? 'Edit Flower Arrangement' : 'Add New Flower'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setProductModalOpen(false)}
+                  className="rounded-full p-2 text-[#6E5B5B]"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#352A2A]">Flower Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={productForm.name}
+                    onChange={(e) => setProductForm({ ...productForm, name: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Category</label>
+                  <select
+                    value={productForm.category}
+                    onChange={(e) => setProductForm({ ...productForm, category: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  >
+                    {availableCategoryNames.map((catName) => (
+                      <option key={catName} value={catName}>
+                        {catName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Stock Quantity *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={productForm.stock}
+                    onChange={(e) => setProductForm({ ...productForm, stock: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Original Price (₹) *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={productForm.price}
+                    onChange={(e) => setProductForm({ ...productForm, price: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Discounted Price (₹)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={productForm.discountPrice}
+                    onChange={(e) =>
+                      setProductForm({ ...productForm, discountPrice: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Stems Label</label>
+                  <input
+                    type="text"
+                    value={productForm.stemsCount}
+                    onChange={(e) => setProductForm({ ...productForm, stemsCount: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Vase Longevity</label>
+                  <input
+                    type="text"
+                    value={productForm.vaseLife}
+                    onChange={(e) => setProductForm({ ...productForm, vaseLife: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#352A2A]">
+                    Upload Image (Firebase Storage) or Image URL
+                  </label>
+                  <div className="mt-1 flex flex-col gap-2 sm:flex-row">
+                    <label className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] px-4 py-2.5 text-xs font-semibold text-[#352A2A] cursor-pointer">
+                      <Upload className="h-4 w-4 text-[#D96C91]" />
+                      <span>{imageFile ? imageFile.name : 'Choose Image File'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => setImageFile(e.target.files?.[0] || null)}
+                        className="sr-only"
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      value={productForm.imageUrl}
+                      onChange={(e) => setProductForm({ ...productForm, imageUrl: e.target.value })}
+                      placeholder="https://... (optional if uploading file)"
+                      className="flex-1 rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#352A2A]">Description</label>
+                  <textarea
+                    rows={3}
+                    value={productForm.description}
+                    onChange={(e) =>
+                      setProductForm({ ...productForm, description: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-2.5 text-sm"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2 text-xs font-semibold text-[#352A2A]">
+                  <input
+                    type="checkbox"
+                    checked={productForm.isFeatured}
+                    onChange={(e) =>
+                      setProductForm({ ...productForm, isFeatured: e.target.checked })
+                    }
+                    className="accent-[#D96C91]"
+                  />
+                  Featured / Best Seller
+                </label>
+
+                <label className="flex items-center gap-2 text-xs font-semibold text-[#352A2A]">
+                  <input
+                    type="checkbox"
+                    checked={productForm.isNewArrival}
+                    onChange={(e) =>
+                      setProductForm({ ...productForm, isNewArrival: e.target.checked })
+                    }
+                    className="accent-[#D96C91]"
+                  />
+                  Mark as New Arrival
+                </label>
+
+                <label className="flex items-center gap-2 text-xs font-semibold text-[#352A2A]">
+                  <input
+                    type="checkbox"
+                    checked={productForm.isActive}
+                    onChange={(e) => setProductForm({ ...productForm, isActive: e.target.checked })}
+                    className="accent-[#D96C91]"
+                  />
+                  Active in Storefront
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setProductModalOpen(false)}
+                  className="rounded-full border border-[#F0D6DF] px-5 py-2.5 text-xs font-semibold text-[#6E5B5B]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={productSaving}
+                  className="rounded-full bg-[#D96C91] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
+                >
+                  {productSaving ? 'Saving...' : 'Save Flower'}
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Order Details Modal */}
+      <AnimatePresence>
+        {selectedOrder && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#352A2A]/50 p-4 backdrop-blur-xs"
+            onClick={() => setSelectedOrder(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-[2rem] border border-[#F0D6DF] bg-white p-6 sm:p-7 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-[#F0D6DF] pb-3">
+                <h3 className="font-display text-2xl font-semibold text-[#352A2A]">
+                  Order #{selectedOrder.id.slice(0, 8)}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrder(null)}
+                  className="rounded-full p-1.5 text-[#6E5B5B]"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <div className="space-y-1.5 text-xs sm:text-sm text-[#6E5B5B]">
+                <p>
+                  <strong className="text-[#352A2A]">Customer:</strong> {selectedOrder.customerName} (
+                  {selectedOrder.customerPhone})
+                </p>
+                <p className="flex items-start gap-1.5">
+                  <MapPin className="h-4 w-4 text-[#D96C91] shrink-0 mt-0.5" />
+                  <span>
+                    {selectedOrder.deliveryAddress} &bull; {selectedOrder.distanceKm} km away
+                  </span>
+                </p>
+                <p>
+                  <strong className="text-[#352A2A]">Delivery Slot:</strong>{' '}
+                  {selectedOrder.deliverySlot}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] p-4 space-y-2">
+                {(selectedOrder.items || []).map((it, idx) => (
+                  <div key={idx} className="flex justify-between text-xs sm:text-sm">
+                    <span>
+                      {it.name} &times; {it.quantity}
+                    </span>
+                    <span className="font-semibold">{formatINR(it.lineTotal)}</span>
+                  </div>
+                ))}
+                <div className="flex justify-between border-t border-[#F0D6DF] pt-2 font-bold text-[#352A2A]">
+                  <span>Total</span>
+                  <span>{formatINR(selectedOrder.totalAmount)}</span>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

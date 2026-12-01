@@ -1,0 +1,878 @@
+import { useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  Lock,
+  MapPin,
+  Navigation,
+  ShieldCheck,
+  ShoppingBag,
+  Store,
+} from 'lucide-react';
+import { useCart } from '../Context/CartContext';
+import { useAuth } from '../Context/AuthContext';
+import { useStore } from '../Context/StoreContext';
+import { useToast } from '../Context/ToastContext';
+import { formatINR } from '../Data/products';
+import { calculateHaversineKm, isValidCoordinate } from '../Utils/distance';
+import { createOrderSecurely, createShopVisitRequest } from '../Firebase/services';
+import { usePageTitle } from '../Components/PageMeta';
+
+const DELIVERY_SLOTS = [
+  'Morning Express (8:00 AM – 12:00 PM)',
+  'Afternoon Atelier (12:00 PM – 4:00 PM)',
+  'Evening Twilight (4:00 PM – 8:00 PM)',
+  'Midnight Celebration (11:00 PM – 12:00 AM)',
+];
+
+async function geocodeAddressString(queryStr) {
+  const resp = await fetch(
+    `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(queryStr)}`
+  );
+  const data = await resp.json();
+  if (Array.isArray(data) && data.length > 0) {
+    return {
+      lat: Number(data[0].lat),
+      lng: Number(data[0].lon),
+      label: data[0].display_name || '',
+    };
+  }
+  return null;
+}
+
+export default function Checkout() {
+  usePageTitle('Checkout & Delivery Check', 'Check delivery eligibility and confirm your floral order.');
+  const { cartItems, itemCount, subtotal, savings, deliveryFee, grandTotal, clearCart } = useCart();
+  const { user, profile, isFirebaseConfigured } = useAuth();
+  const { shopSettings } = useStore();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
+
+  const [form, setForm] = useState({
+    fullName: profile?.name || user?.displayName || '',
+    phone: profile?.phone || '',
+    email: profile?.email || user?.email || '',
+    address: '',
+    city: '',
+    pincode: '',
+    deliverySlot: DELIVERY_SLOTS[0],
+    customerLat: '',
+    customerLng: '',
+  });
+  const [detectedPlaceLabel, setDetectedPlaceLabel] = useState('');
+  const [showManualCoords, setShowManualCoords] = useState(false);
+  const [errors, setErrors] = useState({});
+  const [locating, setLocating] = useState(false);
+  const [geocoding, setGeocoding] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Outside 20km Modal + Shop Visit Request state
+  const [outsideModalOpen, setOutsideModalOpen] = useState(false);
+  const [showVisitForm, setShowVisitForm] = useState(false);
+  const [visitDate, setVisitDate] = useState('');
+  const [visitSubmitting, setVisitSubmitting] = useState(false);
+  const [visitSaved, setVisitSaved] = useState(null);
+
+  // Created order result
+  const [createdOrder, setCreatedOrder] = useState(null);
+
+  const shopConfigured =
+    shopSettings &&
+    isValidCoordinate(Number(shopSettings.shopLatitude), Number(shopSettings.shopLongitude));
+
+  const maxRadiusKm = Number(shopSettings?.deliveryRadiusKm || 20);
+
+  const distanceEvaluation = useMemo(() => {
+    const lat = Number(form.customerLat);
+    const lng = Number(form.customerLng);
+    if (!shopConfigured || form.customerLat === '' || form.customerLng === '') {
+      return null;
+    }
+    if (!isValidCoordinate(lat, lng)) return null;
+    const distanceKm = calculateHaversineKm(
+      Number(shopSettings.shopLatitude),
+      Number(shopSettings.shopLongitude),
+      lat,
+      lng
+    );
+    return {
+      distanceKm,
+      withinRadius: distanceKm <= maxRadiusKm,
+    };
+  }, [form.customerLat, form.customerLng, shopConfigured, shopSettings, maxRadiusKm]);
+
+  const handleChange = (field, value) => {
+    setForm((prev) => ({ ...prev, [field]: value }));
+    if (errors[field]) {
+      setErrors((prev) => ({ ...prev, [field]: '' }));
+    }
+    if (field === 'city' || field === 'pincode' || field === 'address') {
+      setDetectedPlaceLabel('');
+    }
+  };
+
+  const handleUseBrowserGps = () => {
+    if (!navigator.geolocation) {
+      showToast('GPS location is not supported on this browser.', 'error');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setForm((prev) => ({
+          ...prev,
+          customerLat: pos.coords.latitude.toFixed(6),
+          customerLng: pos.coords.longitude.toFixed(6),
+        }));
+        setDetectedPlaceLabel('Current device GPS location detected');
+        setErrors((prev) => ({ ...prev, coords: '' }));
+        setLocating(false);
+        showToast('Your location was detected automatically.');
+      },
+      (err) => {
+        setLocating(false);
+        showToast(
+          err.message || 'Location permission denied. Try "Check By Address / Pincode" instead.',
+          'error'
+        );
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleLookupAddressCoordinates = async (silent = false) => {
+    const queryStr = [form.address, form.city, form.pincode, 'India']
+      .filter(Boolean)
+      .join(', ');
+    if (queryStr.trim().length < 5) {
+      if (!silent) showToast('Please enter your city or pincode first.', 'error');
+      return null;
+    }
+    setGeocoding(true);
+    try {
+      const found = await geocodeAddressString(queryStr);
+      if (found) {
+        setForm((prev) => ({
+          ...prev,
+          customerLat: found.lat.toFixed(6),
+          customerLng: found.lng.toFixed(6),
+        }));
+        setDetectedPlaceLabel(found.label || `${form.city} ${form.pincode}`);
+        setErrors((prev) => ({ ...prev, coords: '' }));
+        if (!silent) showToast('Delivery area checked for your address.');
+        return found;
+      }
+      // Retry with just city + pincode if full street address didn't match Nominatim
+      if (form.city || form.pincode) {
+        const fallback = await geocodeAddressString(
+          [form.city, form.pincode, 'India'].filter(Boolean).join(', ')
+        );
+        if (fallback) {
+          setForm((prev) => ({
+            ...prev,
+            customerLat: fallback.lat.toFixed(6),
+            customerLng: fallback.lng.toFixed(6),
+          }));
+          setDetectedPlaceLabel(fallback.label || `${form.city} ${form.pincode}`);
+          setErrors((prev) => ({ ...prev, coords: '' }));
+          if (!silent) showToast('Delivery area checked using your city & pincode.');
+          return fallback;
+        }
+      }
+      if (!silent) {
+        showToast('Could not detect area from address. Please tap "Use My Current Location".', 'info');
+      }
+      return null;
+    } catch {
+      if (!silent) showToast('Unable to look up address right now. Please use GPS location.', 'info');
+      return null;
+    } finally {
+      setGeocoding(false);
+    }
+  };
+
+  const validateFields = (latOverride = null, lngOverride = null) => {
+    const nextErrors = {};
+    if (!form.fullName.trim() || form.fullName.trim().length < 2) {
+      nextErrors.fullName = 'Please enter customer full name.';
+    }
+    const digitsPhone = form.phone.replace(/\D/g, '');
+    if (!/^[6-9]\d{9}$/.test(digitsPhone)) {
+      nextErrors.phone = 'Enter a valid 10-digit Indian mobile number.';
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      nextErrors.email = 'Enter a valid email address.';
+    }
+    if (!form.address.trim() || form.address.trim().length < 6) {
+      nextErrors.address = 'Please provide complete street / apartment delivery address.';
+    }
+    if (!form.city.trim()) {
+      nextErrors.city = 'Enter delivery city.';
+    }
+    if (!/^\d{6}$/.test(form.pincode.trim())) {
+      nextErrors.pincode = 'Enter a valid 6-digit Indian pincode.';
+    }
+
+    const latVal = latOverride ?? (form.customerLat === '' ? NaN : Number(form.customerLat));
+    const lngVal = lngOverride ?? (form.customerLng === '' ? NaN : Number(form.customerLng));
+    if (!isValidCoordinate(latVal, lngVal)) {
+      nextErrors.coords =
+        'Please tap "Check My Location" or "Check By Address" to verify 20 KM delivery.';
+    }
+
+    setErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
+  };
+
+  const handlePlaceOrder = async (e) => {
+    e.preventDefault();
+
+    let activeLat = form.customerLat === '' ? null : Number(form.customerLat);
+    let activeLng = form.customerLng === '' ? null : Number(form.customerLng);
+
+    // Auto-resolve address coordinates smoothly if user didn't click the check button yet
+    if (!isValidCoordinate(activeLat, activeLng) && (form.city.trim() || form.pincode.trim())) {
+      const resolved = await handleLookupAddressCoordinates(true);
+      if (resolved) {
+        activeLat = resolved.lat;
+        activeLng = resolved.lng;
+      }
+    }
+
+    if (!validateFields(activeLat, activeLng)) {
+      showToast('Please complete your delivery address and check delivery availability.', 'error');
+      return;
+    }
+
+    if (!isFirebaseConfigured) {
+      showToast(
+        'Firebase backend is not configured yet. Add .env and deploy Cloud Functions to confirm orders.',
+        'error'
+      );
+      return;
+    }
+
+    if (!shopConfigured) {
+      showToast(
+        'Shop location is not set yet. Ask the admin to save the shop address in Admin Settings.',
+        'error'
+      );
+      return;
+    }
+
+    const liveDistance = calculateHaversineKm(
+      Number(shopSettings.shopLatitude),
+      Number(shopSettings.shopLongitude),
+      activeLat,
+      activeLng
+    );
+
+    if (liveDistance > maxRadiusKm) {
+      setOutsideModalOpen(true);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const response = await createOrderSecurely({
+        customerName: form.fullName.trim(),
+        customerPhone: form.phone.replace(/\D/g, ''),
+        customerEmail: form.email.trim(),
+        deliveryAddress: `${form.address.trim()}, ${form.city.trim()} - ${form.pincode.trim()}`,
+        customerLat: activeLat,
+        customerLng: activeLng,
+        deliverySlot: form.deliverySlot,
+        items: cartItems.map((item) => ({
+          productId: item.id,
+          quantity: item.quantity,
+          giftNote: item.giftNote || '',
+        })),
+      });
+
+      if (!response.eligible) {
+        setOutsideModalOpen(true);
+        return;
+      }
+
+      setCreatedOrder(response);
+      clearCart();
+      showToast(`Order #${response.orderId} confirmed (${response.distanceKm} km away)!`);
+    } catch (err) {
+      showToast(err.message || 'Unable to place order right now.', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveShopVisit = async (e) => {
+    e.preventDefault();
+    if (!isFirebaseConfigured) {
+      showToast('Configure Firebase in .env to save Shop Visit requests.', 'error');
+      return;
+    }
+    if (!visitDate) {
+      showToast('Please select a preferred visit date.', 'error');
+      return;
+    }
+
+    setVisitSubmitting(true);
+    try {
+      const saved = await createShopVisitRequest({
+        customerId: user.uid,
+        customerName: form.fullName.trim() || profile?.name || 'Customer',
+        phone: form.phone.replace(/\D/g, '') || profile?.phone || 'Not provided',
+        email: form.email.trim() || user.email,
+        selectedProducts: cartItems.map((item) => ({
+          productId: item.id,
+          name: item.name,
+          quantity: item.quantity,
+          price: item.price,
+        })),
+        visitDate,
+        distanceKm: distanceEvaluation?.distanceKm || 0,
+        customerAddress: `${form.address.trim()}, ${form.city.trim()} ${form.pincode.trim()}`.trim(),
+      });
+      setVisitSaved(saved);
+      showToast('Shop Visit Request booked! Our boutique team will welcome you.');
+    } catch (err) {
+      showToast(err.message || 'Could not submit shop visit request.', 'error');
+    } finally {
+      setVisitSubmitting(false);
+    }
+  };
+
+  if (createdOrder) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-16 animate-page-enter">
+        <div className="rounded-[2rem] border border-[#F0D6DF] bg-[#FFF9F2] p-8 text-center shadow-lg">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#F8DDE5] text-[#D96C91]">
+            <CheckCircle2 className="h-8 w-8" />
+          </div>
+          <h1 className="mt-5 font-display text-3xl sm:text-4xl font-semibold text-[#352A2A]">
+            Order Confirmed &amp; Stock Reserved
+          </h1>
+          <p className="mt-3 text-sm text-[#6E5B5B]">
+            Order ID: <strong className="text-[#352A2A]">#{createdOrder.orderId}</strong> &bull;
+            Delivery Distance: <strong>{createdOrder.distanceKm} km</strong>
+          </p>
+          <p className="mt-2 text-sm font-semibold text-[#352A2A]">
+            Order Total: {formatINR(createdOrder.totalAmount)}
+          </p>
+          <div className="mt-7 flex flex-wrap justify-center gap-3">
+            <Link
+              to="/account"
+              className="rounded-full bg-[#D96C91] px-7 py-3 text-sm font-semibold text-white hover:bg-[#B84D72]"
+            >
+              View My Orders
+            </Link>
+            <Link
+              to="/shop"
+              className="rounded-full border border-[#F0D6DF] bg-white px-6 py-3 text-sm font-semibold text-[#352A2A]"
+            >
+              Continue Shopping
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (cartItems.length === 0) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-24 text-center animate-page-enter">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#F8DDE5] text-[#D96C91]">
+          <ShoppingBag className="h-8 w-8" />
+        </div>
+        <h1 className="mt-5 font-display text-4xl font-semibold text-[#352A2A]">
+          No Items Ready for Checkout
+        </h1>
+        <p className="mt-3 text-sm text-[#6E5B5B]">
+          Your shopping bag is currently empty. Add fresh floral arrangements before proceeding to
+          checkout.
+        </p>
+        <Link
+          to="/shop"
+          className="mt-7 inline-flex items-center gap-2 rounded-full bg-[#D96C91] px-7 py-3.5 text-sm font-semibold text-white hover:bg-[#B84D72] transition-colors"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Browse Bouquets
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="animate-page-enter">
+      <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8 lg:py-14">
+        <div className="mb-8">
+          <Link
+            to="/cart"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D96C91] hover:underline"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Shopping Bag
+          </Link>
+          <h1 className="mt-2 font-display text-3xl sm:text-4xl font-semibold text-[#352A2A]">
+            Delivery Details &amp; Checkout
+          </h1>
+          <p className="mt-1 text-sm text-[#6E5B5B]">
+            Enter your delivery address below — we automatically check if you are within our{' '}
+            {maxRadiusKm} KM fresh delivery zone.
+          </p>
+        </div>
+
+        {isFirebaseConfigured && !shopConfigured && (
+          <div className="mb-6 flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs sm:text-sm text-amber-900">
+            <AlertCircle className="h-5 w-5 shrink-0 text-amber-700 mt-0.5" />
+            <div>
+              <p className="font-semibold">Shop Location Not Set Yet</p>
+              <p className="mt-0.5">
+                The store owner must save the boutique location in{' '}
+                <strong>Admin Dashboard &rarr; Shop Location</strong> before distance checks can run.
+              </p>
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={handlePlaceOrder} noValidate className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+          {/* Left Form Column */}
+          <div className="lg:col-span-7">
+            <section className="rounded-3xl border border-[#F0D6DF] bg-white p-6 sm:p-8 shadow-sm">
+              <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                Recipient &amp; Delivery Address
+              </h2>
+
+              <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label htmlFor="fullName" className="block text-xs font-semibold text-[#352A2A]">
+                    Customer Name *
+                  </label>
+                  <input
+                    id="fullName"
+                    type="text"
+                    value={form.fullName}
+                    onChange={(e) => handleChange('fullName', e.target.value)}
+                    placeholder="e.g., Aarav Sharma"
+                    className={`mt-1.5 w-full rounded-2xl border bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5] ${
+                      errors.fullName ? 'border-red-400' : 'border-[#F0D6DF] focus:border-[#D96C91]'
+                    }`}
+                  />
+                  {errors.fullName && <p className="mt-1 text-xs text-red-600">{errors.fullName}</p>}
+                </div>
+
+                <div>
+                  <label htmlFor="phone" className="block text-xs font-semibold text-[#352A2A]">
+                    Phone Number *
+                  </label>
+                  <input
+                    id="phone"
+                    type="tel"
+                    value={form.phone}
+                    onChange={(e) => handleChange('phone', e.target.value)}
+                    placeholder="10-digit mobile number"
+                    className={`mt-1.5 w-full rounded-2xl border bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5] ${
+                      errors.phone ? 'border-red-400' : 'border-[#F0D6DF] focus:border-[#D96C91]'
+                    }`}
+                  />
+                  {errors.phone && <p className="mt-1 text-xs text-red-600">{errors.phone}</p>}
+                </div>
+
+                <div>
+                  <label htmlFor="email" className="block text-xs font-semibold text-[#352A2A]">
+                    Email Address *
+                  </label>
+                  <input
+                    id="email"
+                    type="email"
+                    value={form.email}
+                    onChange={(e) => handleChange('email', e.target.value)}
+                    placeholder="you@example.com"
+                    className={`mt-1.5 w-full rounded-2xl border bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5] ${
+                      errors.email ? 'border-red-400' : 'border-[#F0D6DF] focus:border-[#D96C91]'
+                    }`}
+                  />
+                  {errors.email && <p className="mt-1 text-xs text-red-600">{errors.email}</p>}
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label htmlFor="address" className="block text-xs font-semibold text-[#352A2A]">
+                    Street / House / Landmark *
+                  </label>
+                  <textarea
+                    id="address"
+                    rows={2}
+                    value={form.address}
+                    onChange={(e) => handleChange('address', e.target.value)}
+                    placeholder="Flat / House No., Building, Area, Landmark"
+                    className={`mt-1.5 w-full rounded-2xl border bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5] ${
+                      errors.address ? 'border-red-400' : 'border-[#F0D6DF] focus:border-[#D96C91]'
+                    }`}
+                  />
+                  {errors.address && <p className="mt-1 text-xs text-red-600">{errors.address}</p>}
+                </div>
+
+                <div>
+                  <label htmlFor="city" className="block text-xs font-semibold text-[#352A2A]">
+                    City / Town *
+                  </label>
+                  <input
+                    id="city"
+                    type="text"
+                    value={form.city}
+                    onChange={(e) => handleChange('city', e.target.value)}
+                    placeholder="e.g., Pune"
+                    className={`mt-1.5 w-full rounded-2xl border bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5] ${
+                      errors.city ? 'border-red-400' : 'border-[#F0D6DF] focus:border-[#D96C91]'
+                    }`}
+                  />
+                  {errors.city && <p className="mt-1 text-xs text-red-600">{errors.city}</p>}
+                </div>
+
+                <div>
+                  <label htmlFor="pincode" className="block text-xs font-semibold text-[#352A2A]">
+                    Pincode *
+                  </label>
+                  <input
+                    id="pincode"
+                    type="text"
+                    maxLength={6}
+                    value={form.pincode}
+                    onChange={(e) => handleChange('pincode', e.target.value)}
+                    placeholder="6-digit pincode"
+                    className={`mt-1.5 w-full rounded-2xl border bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5] ${
+                      errors.pincode ? 'border-red-400' : 'border-[#F0D6DF] focus:border-[#D96C91]'
+                    }`}
+                  />
+                  {errors.pincode && <p className="mt-1 text-xs text-red-600">{errors.pincode}</p>}
+                </div>
+
+                {/* Simplified 1-Click 20 KM Delivery Check */}
+                <div className="sm:col-span-2 rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] p-4 sm:p-5 space-y-3">
+                  <div>
+                    <p className="text-sm font-semibold text-[#352A2A]">
+                      Quick {maxRadiusKm} KM Delivery Check
+                    </p>
+                    <p className="text-xs text-[#6E5B5B]">
+                      Tap either button below — no numbers or coordinates needed.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-2.5 sm:flex-row">
+                    <button
+                      type="button"
+                      onClick={handleUseBrowserGps}
+                      disabled={locating}
+                      className="flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-[#D96C91] px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
+                    >
+                      <Navigation className="h-3.5 w-3.5" />
+                      <span>{locating ? 'Detecting Location...' : 'Use My Current Location'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleLookupAddressCoordinates(false)}
+                      disabled={geocoding}
+                      className="flex-1 inline-flex items-center justify-center gap-2 rounded-full border border-[#F0D6DF] bg-white px-4 py-2.5 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] disabled:opacity-60 cursor-pointer"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-[#D96C91]" />
+                      <span>{geocoding ? 'Checking Address...' : 'Check By City & Pincode'}</span>
+                    </button>
+                  </div>
+
+                  {detectedPlaceLabel && (
+                    <p className="text-[11px] text-[#6E5B5B] truncate">
+                      Detected location: <span className="font-medium text-[#352A2A]">{detectedPlaceLabel}</span>
+                    </p>
+                  )}
+
+                  {errors.coords && <p className="text-xs text-red-600">{errors.coords}</p>}
+
+                  {distanceEvaluation && (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3 text-xs sm:text-sm font-semibold ${
+                        distanceEvaluation.withinRadius
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-800 border border-rose-200'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {distanceEvaluation.withinRadius ? (
+                          <CheckCircle2 className="h-4.5 w-4.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <AlertCircle className="h-4.5 w-4.5 text-rose-600 shrink-0" />
+                        )}
+                        {distanceEvaluation.withinRadius
+                          ? `Delivery Available! (${distanceEvaluation.distanceKm} KM from our shop)`
+                          : `Outside Delivery Area (${distanceEvaluation.distanceKm} KM away)`}
+                      </span>
+                      {!distanceEvaluation.withinRadius && (
+                        <button
+                          type="button"
+                          onClick={() => setOutsideModalOpen(true)}
+                          className="rounded-full bg-[#D96C91] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          Visit Our Shop
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Optional collapsed fallback */}
+                  <button
+                    type="button"
+                    onClick={() => setShowManualCoords((prev) => !prev)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6E5B5B] hover:text-[#D96C91] cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${
+                        showManualCoords ? 'rotate-180' : ''
+                      }`}
+                    />
+                    <span>Optional: Enter GPS coordinates manually</span>
+                  </button>
+
+                  {showManualCoords && (
+                    <div className="grid grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-[11px] font-medium text-[#6E5B5B]">
+                          Latitude
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          value={form.customerLat}
+                          onChange={(e) => handleChange('customerLat', e.target.value)}
+                          placeholder="e.g., 19.0760"
+                          className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-white px-3 py-2 text-xs text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-[#6E5B5B]">
+                          Longitude
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          value={form.customerLng}
+                          onChange={(e) => handleChange('customerLng', e.target.value)}
+                          placeholder="e.g., 72.8777"
+                          className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-white px-3 py-2 text-xs text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label htmlFor="deliverySlot" className="block text-xs font-semibold text-[#352A2A]">
+                    Preferred Chilled Delivery Window
+                  </label>
+                  <select
+                    id="deliverySlot"
+                    value={form.deliverySlot}
+                    onChange={(e) => handleChange('deliverySlot', e.target.value)}
+                    className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:border-[#D96C91] focus:bg-white focus:outline-none"
+                  >
+                    {DELIVERY_SLOTS.map((slot) => (
+                      <option key={slot} value={slot}>
+                        {slot}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          {/* Right Order Summary */}
+          <aside className="lg:col-span-5">
+            <div className="sticky top-28 rounded-3xl border border-[#F0D6DF] bg-[#FFF9F2] p-6 sm:p-7 shadow-sm">
+              <h2 className="font-display text-2xl font-semibold text-[#352A2A]">Order Summary</h2>
+
+              <ul className="mt-5 max-h-72 space-y-3.5 overflow-y-auto pr-1">
+                {cartItems.map((item) => (
+                  <li key={item.id} className="flex items-center gap-3.5">
+                    <img
+                      src={item.image}
+                      alt={item.name}
+                      className="h-16 w-14 shrink-0 rounded-xl object-cover border border-[#F0D6DF]"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-semibold text-[#352A2A] truncate">{item.name}</p>
+                      <p className="text-xs text-[#6E5B5B]">Qty: {item.quantity}</p>
+                    </div>
+                    <p className="text-sm font-semibold text-[#352A2A]">
+                      {formatINR(item.price * item.quantity)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+
+              <dl className="mt-6 space-y-2.5 border-t border-[#F0D6DF] pt-5 text-sm">
+                <div className="flex justify-between text-[#6E5B5B]">
+                  <dt>Items Subtotal ({itemCount})</dt>
+                  <dd className="font-medium text-[#352A2A]">{formatINR(subtotal)}</dd>
+                </div>
+
+                {savings > 0 && (
+                  <div className="flex justify-between text-[#B84D72]">
+                    <dt>Bouquet Savings</dt>
+                    <dd className="font-medium">- {formatINR(savings)}</dd>
+                  </div>
+                )}
+
+                <div className="flex justify-between text-[#6E5B5B]">
+                  <dt>Chilled Delivery</dt>
+                  <dd className="font-medium text-[#352A2A]">
+                    {deliveryFee === 0 ? 'Complimentary' : formatINR(deliveryFee)}
+                  </dd>
+                </div>
+
+                <div className="flex justify-between border-t border-[#F0D6DF] pt-4 text-lg font-bold text-[#352A2A]">
+                  <dt>Order Total</dt>
+                  <dd>{formatINR(grandTotal)}</dd>
+                </div>
+              </dl>
+
+              <button
+                type="submit"
+                disabled={submitting || geocoding}
+                className="mt-6 flex w-full items-center justify-center gap-2 rounded-full bg-[#D96C91] px-6 py-4 text-sm font-semibold text-white shadow-lg shadow-[#D96C91]/25 hover:bg-[#B84D72] disabled:opacity-60 transition-all cursor-pointer"
+              >
+                <Lock className="h-4 w-4" />
+                <span>
+                  {submitting
+                    ? 'Confirming Order...'
+                    : `Confirm & Place Order • ${formatINR(grandTotal)}`}
+                </span>
+              </button>
+
+              <div className="mt-4 flex items-center justify-center gap-2 text-xs text-[#6E5B5B]">
+                <ShieldCheck className="h-4 w-4 text-[#D96C91]" />
+                <span>Verified {maxRadiusKm} KM Delivery &amp; Fresh Bloom Guarantee</span>
+              </div>
+            </div>
+          </aside>
+        </form>
+      </div>
+
+      {/* Outside 20 KM Delivery Modal */}
+      <AnimatePresence>
+        {outsideModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#352A2A]/55 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              className="w-full max-w-lg overflow-hidden rounded-[2rem] border border-[#F0D6DF] bg-white p-6 sm:p-8 shadow-2xl"
+            >
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#F8DDE5] text-[#D96C91]">
+                <Store className="h-7 w-7" />
+              </div>
+
+              <h2 className="mt-4 text-center font-display text-2xl sm:text-3xl font-semibold text-[#352A2A]">
+                Outside {maxRadiusKm} KM Delivery Area
+              </h2>
+
+              <div className="mt-4 space-y-3 text-center text-sm leading-relaxed text-[#6E5B5B]">
+                <p className="font-medium text-[#352A2A]">
+                  Sorry! Home delivery is currently available only within 20 KM of Art Swaraj
+                  Flowers Shop.
+                </p>
+                <p>Your location is outside our delivery area.</p>
+                <p>
+                  But don&apos;t worry! You can still visit our shop and enjoy our beautiful flower
+                  collection.
+                </p>
+                <p className="font-display text-lg italic text-[#D96C91]">
+                  We would love to welcome you!
+                </p>
+              </div>
+
+              {visitSaved ? (
+                <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center text-xs sm:text-sm text-emerald-800">
+                  <p className="font-semibold">Shop Visit Request Saved!</p>
+                  <p className="mt-1">
+                    Visit Date: <strong>{visitSaved.visitDate}</strong> &bull; Status: Pending
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOutsideModalOpen(false);
+                      navigate('/account');
+                    }}
+                    className="mt-3 rounded-full bg-[#D96C91] px-5 py-2 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    View Visit Request
+                  </button>
+                </div>
+              ) : showVisitForm ? (
+                <form onSubmit={handleSaveShopVisit} className="mt-6 space-y-4">
+                  <div>
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-[#352A2A]">
+                      <Calendar className="h-3.5 w-3.5 text-[#D96C91]" />
+                      Preferred Shop Visit Date *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      min={new Date().toISOString().split('T')[0]}
+                      value={visitDate}
+                      onChange={(e) => setVisitDate(e.target.value)}
+                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] px-4 py-2.5 text-sm text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    <button
+                      type="submit"
+                      disabled={visitSubmitting}
+                      className="flex-1 rounded-full bg-[#D96C91] px-5 py-3 text-sm font-semibold text-white hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
+                    >
+                      {visitSubmitting ? 'Saving Visit Request...' : 'Confirm Shop Visit'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowVisitForm(false)}
+                      className="rounded-full border border-[#F0D6DF] px-5 py-3 text-sm font-semibold text-[#6E5B5B] cursor-pointer"
+                    >
+                      Back
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="mt-7 flex flex-col gap-3 sm:flex-row">
+                  <button
+                    type="button"
+                    onClick={() => setShowVisitForm(true)}
+                    className="flex-1 rounded-full bg-[#D96C91] px-5 py-3.5 text-sm font-semibold text-white shadow-md hover:bg-[#B84D72] transition-colors cursor-pointer"
+                  >
+                    Visit Our Shop
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOutsideModalOpen(false);
+                      navigate('/shop');
+                    }}
+                    className="flex-1 rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-5 py-3.5 text-sm font-semibold text-[#352A2A] hover:border-[#D96C91] transition-colors cursor-pointer"
+                  >
+                    Continue Shopping
+                  </button>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
