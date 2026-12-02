@@ -849,7 +849,7 @@ export default function AdminDashboard() {
                         key={cat.id}
                         className="flex flex-col overflow-hidden rounded-3xl border border-[#F0D6DF] bg-white/90 shadow-sm"
                       >
-                        <div className="relative aspect-[4/3] w-full bg-[#FFF9F2]">
+                        <div className="relative h-40 sm:h-44 w-full shrink-0 overflow-hidden bg-[#FFF9F2]">
                           <img
                             src={resolveFloralImage(cat.imageUrl || cat.image, cat.name)}
                             alt={cat.name}
