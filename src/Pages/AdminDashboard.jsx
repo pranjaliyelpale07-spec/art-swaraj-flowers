@@ -100,7 +100,7 @@ export default function AdminDashboard() {
     'Admin Dashboard',
     'ART SWARAJ FLOWERS administration, categories, products, website CMS, and 20 KM delivery settings.'
   );
-  const { user, logout, isFirebaseConfigured } = useAuth();
+  const { adminUser, logoutAdmin, isFirebaseConfigured } = useAuth();
   const { refreshStore } = useStore();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -576,7 +576,7 @@ export default function AdminDashboard() {
   };
 
   const handleAdminLogout = async () => {
-    await logout();
+    await logoutAdmin();
     navigate('/admin/login');
   };
 
@@ -642,7 +642,7 @@ export default function AdminDashboard() {
           </nav>
 
           <div className="mt-4 border-t border-[#F0D6DF] pt-4 space-y-2">
-            <p className="truncate text-xs text-[#6E5B5B] px-2">{user?.email}</p>
+            <p className="truncate text-xs text-[#6E5B5B] px-2">{adminUser?.email}</p>
             <button
               type="button"
               onClick={handleAdminLogout}

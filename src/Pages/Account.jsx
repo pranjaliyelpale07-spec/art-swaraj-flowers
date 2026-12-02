@@ -9,7 +9,7 @@ import {
   Store,
   User,
 } from 'lucide-react';
-import { useAuth } from '../Context/AuthContext';
+import { formatCustomerIdentity, useAuth } from '../Context/AuthContext';
 import { fetchCustomerOrders, fetchCustomerShopVisits } from '../Firebase/services';
 import { formatINR } from '../Data/products';
 import { usePageTitle } from '../Components/PageMeta';
@@ -59,7 +59,7 @@ export default function Account() {
               {profile?.name || user?.displayName || 'Valued Guest'}
             </h1>
             <p className="text-sm text-[#6E5B5B]">
-              {profile?.email || user?.email}
+              {formatCustomerIdentity(user?.email, profile)}
               {profile?.phone ? ` • ${profile.phone}` : ''}
             </p>
           </div>

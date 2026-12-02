@@ -10,7 +10,6 @@ import {
   KeyRound,
   Lock,
   Mail,
-  Phone,
   Sparkles,
   User,
 } from 'lucide-react';
@@ -25,9 +24,7 @@ import { usePageTitle } from '../Components/PageMeta';
 
 export default function Auth() {
   const [mode, setMode] = useState('signin'); // 'signin' | 'signup' | 'forgot'
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -83,15 +80,14 @@ export default function Auth() {
     e.preventDefault();
     setErrorMsg('');
 
-    if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setErrorMsg('Please enter a valid email address.');
-      return;
-    }
-
     if (mode === 'forgot') {
+      if (!username.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username.trim())) {
+        setErrorMsg('Please enter the email address associated with your account.');
+        return;
+      }
       setSubmitting(true);
       try {
-        await resetPassword(email);
+        await resetPassword(username);
         showToast('Password reset link sent! Please check your email inbox.');
         setMode('signin');
       } catch (err) {
@@ -102,30 +98,30 @@ export default function Auth() {
       return;
     }
 
-    if (password.length < 6) {
-      setErrorMsg('Password must be at least 6 characters.');
+    if (!username.trim() || username.trim().length < 3) {
+      setErrorMsg('Please enter a valid username (at least 3 characters).');
       return;
     }
 
-    if (mode === 'signup' && name.trim().length < 2) {
-      setErrorMsg('Please enter your full name.');
+    if (password.length < 6) {
+      setErrorMsg('Password must be at least 6 characters.');
       return;
     }
 
     setSubmitting(true);
     try {
       if (mode === 'signup') {
-        await registerCustomer({ name, email, phone, password });
-        showToast(`Welcome to ART SWARAJ FLOWERS, ${name.trim()}!`);
+        await registerCustomer({ username, password });
+        showToast(`Welcome to ART SWARAJ FLOWERS, ${username.trim()}!`);
       } else {
-        await loginCustomer(email, password);
+        await loginCustomer(username, password);
         showToast('Welcome back to ART SWARAJ FLOWERS!');
       }
 
       handledAuthRef.current = true;
       commitPendingCartAndRedirect();
     } catch (err) {
-      setErrorMsg(err.message || 'Authentication failed. Please verify your details.');
+      setErrorMsg(err.message || 'Authentication failed. Please verify your username and password.');
     } finally {
       setSubmitting(false);
     }
@@ -220,61 +216,36 @@ export default function Auth() {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              {mode === 'signup' && (
-                <>
-                  <div>
-                    <label htmlFor="auth-name" className="block text-xs font-semibold text-[#352A2A]">
-                      Full Name *
-                    </label>
-                    <div className="relative mt-1.5">
-                      <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E5B5B]" />
-                      <input
-                        id="auth-name"
-                        type="text"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="e.g., Ananya Deshmukh"
-                        className="w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 py-3 pl-10 pr-4 text-sm text-[#352A2A] focus:border-[#D96C91] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5]"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="auth-phone" className="block text-xs font-semibold text-[#352A2A]">
-                      Phone Number (Optional)
-                    </label>
-                    <div className="relative mt-1.5">
-                      <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E5B5B]" />
-                      <input
-                        id="auth-phone"
-                        type="tel"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="10-digit mobile number"
-                        className="w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 py-3 pl-10 pr-4 text-sm text-[#352A2A] focus:border-[#D96C91] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5]"
-                      />
-                    </div>
-                  </div>
-                </>
-              )}
-
               <div>
-                <label htmlFor="auth-email" className="block text-xs font-semibold text-[#352A2A]">
-                  Email Address *
+                <label htmlFor="auth-username" className="block text-xs font-semibold text-[#352A2A]">
+                  {mode === 'forgot' ? 'Email Address *' : 'Customer Username *'}
                 </label>
                 <div className="relative mt-1.5">
-                  <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E5B5B]" />
+                  {mode === 'forgot' ? (
+                    <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E5B5B]" />
+                  ) : (
+                    <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E5B5B]" />
+                  )}
                   <input
-                    id="auth-email"
-                    type="email"
+                    id="auth-username"
+                    type={mode === 'forgot' ? 'email' : 'text'}
                     required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
+                    autoComplete="username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder={
+                      mode === 'forgot'
+                        ? 'Enter your account email'
+                        : 'Enter a unique username (e.g., swaraj_guest)'
+                    }
                     className="w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 py-3 pl-10 pr-4 text-sm text-[#352A2A] focus:border-[#D96C91] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5]"
                   />
                 </div>
+                {mode !== 'forgot' && (
+                  <p className="mt-1 text-[11px] text-[#6E5B5B]">
+                    Use a customer username &amp; password (separate from Admin Dashboard login).
+                  </p>
+                )}
               </div>
 
               {mode !== 'forgot' && (

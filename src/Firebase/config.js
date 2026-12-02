@@ -1,4 +1,4 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
@@ -29,12 +29,38 @@ let db = null;
 let storage = null;
 let functions = null;
 
+// Separate Firebase app instance so Admin Portal login and Customer storefront Sign In never collide
+let adminApp = null;
+let adminAuth = null;
+let adminDb = null;
+let adminStorage = null;
+let adminFunctions = null;
+
 if (isFirebaseConfigured) {
-  app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+  app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
   auth = getAuth(app);
   db = getFirestore(app);
   storage = getStorage(app);
   functions = getFunctions(app);
+
+  adminApp =
+    getApps().find((a) => a.name === 'admin-portal') ||
+    initializeApp(firebaseConfig, 'admin-portal');
+  adminAuth = getAuth(adminApp);
+  adminDb = getFirestore(adminApp);
+  adminStorage = getStorage(adminApp);
+  adminFunctions = getFunctions(adminApp);
 }
 
-export { app, auth, db, storage, functions };
+export {
+  app,
+  auth,
+  db,
+  storage,
+  functions,
+  adminApp,
+  adminAuth,
+  adminDb,
+  adminStorage,
+  adminFunctions,
+};

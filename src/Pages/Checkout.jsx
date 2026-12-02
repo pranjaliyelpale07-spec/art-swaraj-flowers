@@ -16,7 +16,7 @@ import {
   Store,
 } from 'lucide-react';
 import { useCart } from '../Context/CartContext';
-import { useAuth } from '../Context/AuthContext';
+import { isSyntheticCustomerEmail, useAuth } from '../Context/AuthContext';
 import { useStore } from '../Context/StoreContext';
 import { useToast } from '../Context/ToastContext';
 import { formatINR } from '../Data/products';
@@ -45,10 +45,11 @@ export default function Checkout() {
   const { showToast } = useToast();
   const navigate = useNavigate();
 
+  const rawUserEmail = profile?.email || user?.email || '';
   const [form, setForm] = useState({
     fullName: profile?.name || user?.displayName || '',
     phone: profile?.phone || '',
-    email: profile?.email || user?.email || '',
+    email: isSyntheticCustomerEmail(rawUserEmail) ? '' : rawUserEmail,
     address: '',
     city: 'Sangli',
     pincode: '',
@@ -324,7 +325,8 @@ export default function Checkout() {
       return;
     }
     const visitorName = form.fullName.trim() || profile?.name || '';
-    const visitorEmail = form.email.trim() || user?.email || '';
+    const fallbackUserEmail = isSyntheticCustomerEmail(user?.email) ? '' : user?.email || '';
+    const visitorEmail = form.email.trim() || fallbackUserEmail;
     const visitorPhone = form.phone.replace(/\D/g, '') || profile?.phone || '';
 
     if (!visitorName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(visitorEmail)) {

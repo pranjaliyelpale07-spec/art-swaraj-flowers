@@ -35,14 +35,14 @@ export function CustomerProtectedRoute({ children }) {
 }
 
 export function AdminProtectedRoute({ children }) {
-  const { user, isAdmin, authLoading } = useAuth();
+  const { adminUser, isAdmin, adminLoading } = useAuth();
   const location = useLocation();
 
-  if (authLoading) {
+  if (adminLoading) {
     return <FullPageLoader label="Verifying administrator credentials..." />;
   }
 
-  if (!user || !isAdmin) {
+  if (!adminUser || !isAdmin) {
     return (
       <Navigate
         to="/admin/login"

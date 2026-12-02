@@ -16,7 +16,7 @@ import { usePageTitle } from '../Components/PageMeta';
 
 export default function AdminLogin() {
   usePageTitle('Admin Portal Login', 'Authorized administrator login for ART SWARAJ FLOWERS.');
-  const { user, isAdmin, loginAdmin, isFirebaseConfigured } = useAuth();
+  const { adminUser, isAdmin, loginAdmin, isFirebaseConfigured } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -27,10 +27,10 @@ export default function AdminLogin() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (user && isAdmin) {
+    if (adminUser && isAdmin) {
       navigate('/admin', { replace: true });
     }
-  }, [user, isAdmin, navigate]);
+  }, [adminUser, isAdmin, navigate]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

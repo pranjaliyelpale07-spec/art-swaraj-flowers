@@ -14,7 +14,16 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { httpsCallable } from 'firebase/functions';
-import { auth, db, functions, isFirebaseConfigured, storage } from './config';
+import {
+  adminDb,
+  adminFunctions,
+  adminStorage,
+  auth,
+  db,
+  functions,
+  isFirebaseConfigured,
+  storage,
+} from './config';
 
 function assertConfigured() {
   if (!isFirebaseConfigured || !db) {
@@ -55,19 +64,21 @@ export async function fetchSiteContentFromFirestore() {
 
 export async function saveSiteContentInFirestore(contentData) {
   assertConfigured();
+  const targetDb = adminDb || db;
   const payload = {
     ...contentData,
     updatedAt: serverTimestamp(),
   };
-  await setDoc(doc(db, 'siteContent', 'main'), payload, { merge: true });
+  await setDoc(doc(targetDb, 'siteContent', 'main'), payload, { merge: true });
   return payload;
 }
 
 export async function seedCategoriesToFirestore(staticCategories) {
   assertConfigured();
-  const batch = writeBatch(db);
+  const targetDb = adminDb || db;
+  const batch = writeBatch(targetDb);
   staticCategories.forEach((cat, idx) => {
-    const refDoc = doc(db, 'categories', cat.id);
+    const refDoc = doc(targetDb, 'categories', cat.id);
     batch.set(
       refDoc,
       {
@@ -108,11 +119,11 @@ async function compressImageToDataUrl(file, maxWidth = 640, quality = 0.78) {
   });
 }
 
-async function uploadOrInlineImage(folderId, file) {
-  if (storage) {
+async function uploadOrInlineImage(folderId, file, targetStorage = adminStorage || storage) {
+  if (targetStorage) {
     try {
       const url = await Promise.race([
-        uploadProductImage(folderId, file),
+        uploadProductImage(folderId, file, targetStorage),
         new Promise((_, reject) =>
           setTimeout(() => reject(new Error('Storage timeout')), 4500)
         ),
@@ -127,6 +138,7 @@ async function uploadOrInlineImage(folderId, file) {
 
 export async function saveCategoryInFirestore(categoryData, imageFile = null) {
   assertConfigured();
+  const targetDb = adminDb || db;
   const rawSlug = String(categoryData.name || 'category')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -152,20 +164,21 @@ export async function saveCategoryInFirestore(categoryData, imageFile = null) {
     payload.createdAt = serverTimestamp();
   }
 
-  await setDoc(doc(db, 'categories', id), payload, { merge: true });
+  await setDoc(doc(targetDb, 'categories', id), payload, { merge: true });
   return { id, ...payload };
 }
 
 export async function deleteCategoryFromFirestore(categoryId) {
   assertConfigured();
-  await deleteDoc(doc(db, 'categories', categoryId));
+  await deleteDoc(doc(adminDb || db, 'categories', categoryId));
 }
 
 export async function seedCatalogToFirestore(staticProducts) {
   assertConfigured();
-  const batch = writeBatch(db);
+  const targetDb = adminDb || db;
+  const batch = writeBatch(targetDb);
   for (const item of staticProducts) {
-    const productRef = doc(db, 'products', item.id);
+    const productRef = doc(targetDb, 'products', item.id);
     batch.set(
       productRef,
       {
@@ -210,25 +223,26 @@ export async function syncAllStarterDataToFirestore({
     seedCategoriesToFirestore(staticCategories),
     seedCatalogToFirestore(staticProducts),
     setDoc(
-      doc(db, 'siteContent', 'main'),
+      doc(adminDb || db, 'siteContent', 'main'),
       { ...defaultSiteContent, updatedAt: serverTimestamp() },
       { merge: true }
     ),
   ]);
 }
 
-export async function uploadProductImage(productId, file) {
+export async function uploadProductImage(productId, file, targetStorage = adminStorage || storage) {
   assertConfigured();
-  if (!storage) throw new Error('Firebase Storage is not initialized.');
+  if (!targetStorage) throw new Error('Firebase Storage is not initialized.');
   const safeName = `${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-  const storageRef = ref(storage, `products/${productId}/${safeName}`);
+  const storageRef = ref(targetStorage, `products/${productId}/${safeName}`);
   await uploadBytes(storageRef, file);
   return getDownloadURL(storageRef);
 }
 
 export async function saveProductInFirestore(productData, imageFile = null) {
   assertConfigured();
-  const id = productData.id || productData.productId || doc(collection(db, 'products')).id;
+  const targetDb = adminDb || db;
+  const id = productData.id || productData.productId || doc(collection(targetDb, 'products')).id;
   let imageUrl = productData.imageUrl || productData.image || '';
 
   if (imageFile) {
@@ -278,13 +292,13 @@ export async function saveProductInFirestore(productData, imageFile = null) {
     payload.createdAt = serverTimestamp();
   }
 
-  await setDoc(doc(db, 'products', id), payload, { merge: true });
+  await setDoc(doc(targetDb, 'products', id), payload, { merge: true });
   return { id, ...payload };
 }
 
 export async function deleteProductFromFirestore(productId) {
   assertConfigured();
-  await deleteDoc(doc(db, 'products', productId));
+  await deleteDoc(doc(adminDb || db, 'products', productId));
 }
 
 export const DEFAULT_SHOP_SETTINGS = {
@@ -330,6 +344,7 @@ export async function fetchShopSettings() {
 
 export async function saveShopSettings(settings) {
   assertConfigured();
+  const targetDb = adminDb || db;
   const payload = {
     shopName: String(settings.shopName || 'ART SWARAJ FLOWERS').trim(),
     sangliAddress: String(settings.sangliAddress || '').trim(),
@@ -339,7 +354,7 @@ export async function saveShopSettings(settings) {
     deliveryRadiusKm: Number(settings.deliveryRadiusKm || 20),
     updatedAt: serverTimestamp(),
   };
-  await setDoc(doc(db, 'adminSettings', 'storeConfig'), payload, { merge: true });
+  await setDoc(doc(targetDb, 'adminSettings', 'storeConfig'), payload, { merge: true });
   return payload;
 }
 
@@ -450,16 +465,18 @@ export async function createOrderSecurely(orderPayload) {
 
 export async function updateOrderStatusSecurely(orderId, nextStatus) {
   assertConfigured();
-  if (functions) {
+  const targetFunctions = adminFunctions || functions;
+  const targetDb = adminDb || db;
+  if (targetFunctions) {
     try {
-      const callable = httpsCallable(functions, 'updateOrderStatusWithStock');
+      const callable = httpsCallable(targetFunctions, 'updateOrderStatusWithStock');
       const res = await callable({ orderId, nextStatus });
       return res.data;
     } catch {
       // Fall back cleanly to admin-only Firestore update on Spark plan
     }
   }
-  await updateDoc(doc(db, 'orders', orderId), {
+  await updateDoc(doc(targetDb, 'orders', orderId), {
     orderStatus: nextStatus,
     updatedAt: serverTimestamp(),
   });
@@ -485,7 +502,7 @@ export async function createContactInquiry(inquiryData) {
 
 export async function updateInquiryStatus(inquiryId, status) {
   assertConfigured();
-  await updateDoc(doc(db, 'inquiries', inquiryId), {
+  await updateDoc(doc(adminDb || db, 'inquiries', inquiryId), {
     status,
     updatedAt: serverTimestamp(),
   });
@@ -493,7 +510,7 @@ export async function updateInquiryStatus(inquiryId, status) {
 
 export async function deleteInquiryFromFirestore(inquiryId) {
   assertConfigured();
-  await deleteDoc(doc(db, 'inquiries', inquiryId));
+  await deleteDoc(doc(adminDb || db, 'inquiries', inquiryId));
 }
 
 export async function createShopVisitRequest(visitData) {
@@ -536,6 +553,7 @@ export async function fetchCustomerShopVisits(uid) {
 
 export async function fetchAdminDashboardData() {
   assertConfigured();
+  const targetDb = adminDb || db;
   const [
     ordersSnap,
     productsSnap,
@@ -545,13 +563,13 @@ export async function fetchAdminDashboardData() {
     settingsSnap,
     contentSnap,
   ] = await Promise.all([
-    getDocs(collection(db, 'orders')),
-    getDocs(collection(db, 'products')),
-    getDocs(collection(db, 'categories')),
-    getDocs(collection(db, 'users')),
-    getDocs(collection(db, 'inquiries')),
-    getDoc(doc(db, 'adminSettings', 'storeConfig')),
-    getDoc(doc(db, 'siteContent', 'main')),
+    getDocs(collection(targetDb, 'orders')),
+    getDocs(collection(targetDb, 'products')),
+    getDocs(collection(targetDb, 'categories')),
+    getDocs(collection(targetDb, 'users')),
+    getDocs(collection(targetDb, 'inquiries')),
+    getDoc(doc(targetDb, 'adminSettings', 'storeConfig')),
+    getDoc(doc(targetDb, 'siteContent', 'main')),
   ]);
 
   const sortByCreatedDesc = (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
