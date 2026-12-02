@@ -287,10 +287,45 @@ export async function deleteProductFromFirestore(productId) {
   await deleteDoc(doc(db, 'products', productId));
 }
 
+export const DEFAULT_SHOP_SETTINGS = {
+  shopName: 'ART SWARAJ FLOWERS',
+  sangliAddress: '',
+  shopAddress:
+    'Shop No. 4, Jackfern Appts, opp. Multipurpose School, Borda, Margao, Goa 403601',
+  shopLatitude: 15.285,
+  shopLongitude: 73.9745,
+  deliveryRadiusKm: 20,
+};
+
+export function mergeShopSettings(liveSettings) {
+  const s = liveSettings || {};
+  const lat = Number(s.shopLatitude);
+  const lng = Number(s.shopLongitude);
+  return {
+    ...DEFAULT_SHOP_SETTINGS,
+    ...s,
+    shopName: String(s.shopName || DEFAULT_SHOP_SETTINGS.shopName).trim(),
+    sangliAddress: String(s.sangliAddress || DEFAULT_SHOP_SETTINGS.sangliAddress).trim(),
+    shopAddress: String(s.shopAddress || '').trim() || DEFAULT_SHOP_SETTINGS.shopAddress,
+    shopLatitude:
+      s.shopLatitude !== undefined && s.shopLatitude !== null && s.shopLatitude !== '' && Number.isFinite(lat)
+        ? lat
+        : DEFAULT_SHOP_SETTINGS.shopLatitude,
+    shopLongitude:
+      s.shopLongitude !== undefined && s.shopLongitude !== null && s.shopLongitude !== '' && Number.isFinite(lng)
+        ? lng
+        : DEFAULT_SHOP_SETTINGS.shopLongitude,
+    deliveryRadiusKm:
+      Number(s.deliveryRadiusKm) > 0
+        ? Number(s.deliveryRadiusKm)
+        : DEFAULT_SHOP_SETTINGS.deliveryRadiusKm,
+  };
+}
+
 export async function fetchShopSettings() {
-  if (!isFirebaseConfigured || !db) return null;
+  if (!isFirebaseConfigured || !db) return { ...DEFAULT_SHOP_SETTINGS };
   const snap = await getDoc(doc(db, 'adminSettings', 'storeConfig'));
-  return snap.exists() ? snap.data() : null;
+  return mergeShopSettings(snap.exists() ? snap.data() : null);
 }
 
 export async function saveShopSettings(settings) {
@@ -529,7 +564,7 @@ export async function fetchAdminDashboardData() {
       .sort((a, b) => Number(a.order ?? 99) - Number(b.order ?? 99)),
     users: usersSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(sortByCreatedDesc),
     inquiries: inquiriesSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(sortByCreatedDesc),
-    settings: settingsSnap.exists() ? settingsSnap.data() : null,
+    settings: mergeShopSettings(settingsSnap.exists() ? settingsSnap.data() : null),
     siteContent: contentSnap.exists() ? contentSnap.data() : null,
   };
 }

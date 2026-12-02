@@ -7,6 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   ChevronDown,
+  ExternalLink,
   Lock,
   MapPin,
   Navigation,
@@ -19,8 +20,12 @@ import { useAuth } from '../Context/AuthContext';
 import { useStore } from '../Context/StoreContext';
 import { useToast } from '../Context/ToastContext';
 import { formatINR } from '../Data/products';
-import { calculateHaversineKm, isValidCoordinate } from '../Utils/distance';
-import { createOrderSecurely, createShopVisitRequest } from '../Firebase/services';
+import { calculateHaversineKm, geocodeAddressQuery, isValidCoordinate } from '../Utils/distance';
+import {
+  DEFAULT_SHOP_SETTINGS,
+  createContactInquiry,
+  createOrderSecurely,
+} from '../Firebase/services';
 import { usePageTitle } from '../Components/PageMeta';
 
 const DELIVERY_CITIES = ['Sangli', 'Goa'];
@@ -31,21 +36,6 @@ const DELIVERY_SLOTS = [
   'Evening Twilight (4:00 PM – 8:00 PM)',
   'Midnight Celebration (11:00 PM – 12:00 AM)',
 ];
-
-async function geocodeAddressString(queryStr) {
-  const resp = await fetch(
-    `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(queryStr)}`
-  );
-  const data = await resp.json();
-  if (Array.isArray(data) && data.length > 0) {
-    return {
-      lat: Number(data[0].lat),
-      lng: Number(data[0].lon),
-      label: data[0].display_name || '',
-    };
-  }
-  return null;
-}
 
 export default function Checkout() {
   usePageTitle('Checkout & Delivery', 'Select Sangli or Goa delivery and confirm your floral order.');
@@ -73,10 +63,11 @@ export default function Checkout() {
   const [geocoding, setGeocoding] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Outside 20km Modal + Shop Visit Request state (Goa)
+  // Outside 20km Modal + Shop Visit Inquiry state (Goa Option B)
   const [outsideModalOpen, setOutsideModalOpen] = useState(false);
   const [showVisitForm, setShowVisitForm] = useState(false);
   const [visitDate, setVisitDate] = useState('');
+  const [visitNote, setVisitNote] = useState('');
   const [visitSubmitting, setVisitSubmitting] = useState(false);
   const [visitSaved, setVisitSaved] = useState(null);
 
@@ -84,11 +75,18 @@ export default function Checkout() {
 
   const isGoaSelected = form.city === 'Goa';
 
-  const goaShopConfigured =
-    shopSettings &&
-    isValidCoordinate(Number(shopSettings.shopLatitude), Number(shopSettings.shopLongitude));
+  const goaShopAddress =
+    shopSettings?.shopAddress || DEFAULT_SHOP_SETTINGS.shopAddress;
+  const goaShopLat = isValidCoordinate(Number(shopSettings?.shopLatitude), Number(shopSettings?.shopLongitude))
+    ? Number(shopSettings.shopLatitude)
+    : DEFAULT_SHOP_SETTINGS.shopLatitude;
+  const goaShopLng = isValidCoordinate(Number(shopSettings?.shopLatitude), Number(shopSettings?.shopLongitude))
+    ? Number(shopSettings.shopLongitude)
+    : DEFAULT_SHOP_SETTINGS.shopLongitude;
+  const goaShopConfigured = isValidCoordinate(goaShopLat, goaShopLng);
+  const goaMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${goaShopLat},${goaShopLng}`;
 
-  const maxRadiusKm = Number(shopSettings?.deliveryRadiusKm || 20);
+  const maxRadiusKm = Number(shopSettings?.deliveryRadiusKm || DEFAULT_SHOP_SETTINGS.deliveryRadiusKm);
 
   const distanceEvaluation = useMemo(() => {
     if (!isGoaSelected) return null;
@@ -98,17 +96,12 @@ export default function Checkout() {
       return null;
     }
     if (!isValidCoordinate(lat, lng)) return null;
-    const distanceKm = calculateHaversineKm(
-      Number(shopSettings.shopLatitude),
-      Number(shopSettings.shopLongitude),
-      lat,
-      lng
-    );
+    const distanceKm = calculateHaversineKm(goaShopLat, goaShopLng, lat, lng);
     return {
       distanceKm,
       withinRadius: distanceKm <= maxRadiusKm,
     };
-  }, [isGoaSelected, form.customerLat, form.customerLng, goaShopConfigured, shopSettings, maxRadiusKm]);
+  }, [isGoaSelected, form.customerLat, form.customerLng, goaShopConfigured, goaShopLat, goaShopLng, maxRadiusKm]);
 
   const handleChange = (field, value) => {
     setForm((prev) => ({
@@ -165,7 +158,7 @@ export default function Checkout() {
     }
     setGeocoding(true);
     try {
-      const found = await geocodeAddressString(queryStr);
+      const found = await geocodeAddressQuery(queryStr);
       if (found) {
         setForm((prev) => ({
           ...prev,
@@ -178,7 +171,7 @@ export default function Checkout() {
         return found;
       }
       if (form.pincode) {
-        const fallback = await geocodeAddressString(`Goa, ${form.pincode}, India`);
+        const fallback = await geocodeAddressQuery(`Goa, ${form.pincode}, India`);
         if (fallback) {
           setForm((prev) => ({
             ...prev,
@@ -274,8 +267,8 @@ export default function Checkout() {
       }
 
       computedDistanceKm = calculateHaversineKm(
-        Number(shopSettings.shopLatitude),
-        Number(shopSettings.shopLongitude),
+        goaShopLat,
+        goaShopLng,
         activeLat,
         activeLng
       );
@@ -327,7 +320,15 @@ export default function Checkout() {
   const handleSaveShopVisit = async (e) => {
     e.preventDefault();
     if (!isFirebaseConfigured) {
-      showToast('Configure Firebase in .env to save Shop Visit requests.', 'error');
+      showToast('Configure Firebase in .env to submit Shop Visit inquiries.', 'error');
+      return;
+    }
+    const visitorName = form.fullName.trim() || profile?.name || '';
+    const visitorEmail = form.email.trim() || user?.email || '';
+    const visitorPhone = form.phone.replace(/\D/g, '') || profile?.phone || '';
+
+    if (!visitorName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(visitorEmail)) {
+      showToast('Please enter your Name and valid Email address.', 'error');
       return;
     }
     if (!visitDate) {
@@ -335,27 +336,29 @@ export default function Checkout() {
       return;
     }
 
+    const itemsSummary = cartItems
+      .map((item) => `${item.name} (x${item.quantity})`)
+      .join(', ');
+    const distanceNote = distanceEvaluation?.distanceKm
+      ? `${distanceEvaluation.distanceKm} KM away from Goa shop`
+      : 'Outside Goa 20 KM delivery radius';
+    const customerAddr = `${form.address.trim()}, ${form.city} ${form.pincode.trim()}`.trim();
+
     setVisitSubmitting(true);
     try {
-      const saved = await createShopVisitRequest({
-        customerId: user.uid,
-        customerName: form.fullName.trim() || profile?.name || 'Customer',
-        phone: form.phone.replace(/\D/g, '') || profile?.phone || 'Not provided',
-        email: form.email.trim() || user.email,
-        selectedProducts: cartItems.map((item) => ({
-          productId: item.id,
-          name: item.name,
-          quantity: item.quantity,
-          price: item.price,
-        })),
-        visitDate,
-        distanceKm: distanceEvaluation?.distanceKm || 0,
-        customerAddress: `${form.address.trim()}, ${form.city} ${form.pincode.trim()}`.trim(),
+      await createContactInquiry({
+        name: visitorName,
+        email: visitorEmail,
+        phone: visitorPhone,
+        topic: 'Shop Visit Request (Goa > 20 KM)',
+        message: `Preferred Visit Date: ${visitDate}\nDistance: ${distanceNote}\nCustomer Address: ${customerAddr || 'Not entered'}\nInterested Flowers: ${itemsSummary}${
+          visitNote.trim() ? `\nNote: ${visitNote.trim()}` : ''
+        }`,
       });
-      setVisitSaved(saved);
-      showToast('Shop Visit Request booked! Our Goa boutique team will welcome you.');
+      setVisitSaved({ visitDate, name: visitorName });
+      showToast('Shop Visit Inquiry sent! Our Goa team will contact you soon.');
     } catch (err) {
-      showToast(err.message || 'Could not submit shop visit request.', 'error');
+      showToast(err.message || 'Could not submit shop visit inquiry.', 'error');
     } finally {
       setVisitSubmitting(false);
     }
@@ -790,7 +793,7 @@ export default function Checkout() {
         </form>
       </div>
 
-      {/* Outside 20 KM Delivery Modal (Goa) */}
+      {/* Outside 20 KM Delivery Modal — Option B: Goa Shop Address + Google Maps + Inquiry Request */}
       <AnimatePresence>
         {outsideModalOpen && (
           <motion.div
@@ -803,50 +806,106 @@ export default function Checkout() {
               initial={{ opacity: 0, scale: 0.94, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.94, y: 12 }}
-              className="w-full max-w-lg overflow-hidden rounded-[2rem] border border-[#F0D6DF] bg-white p-6 sm:p-8 shadow-2xl"
+              className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-[2rem] border border-[#F0D6DF] bg-white p-6 sm:p-8 shadow-2xl"
             >
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#F8DDE5] text-[#D96C91]">
                 <Store className="h-7 w-7" />
               </div>
 
               <h2 className="mt-4 text-center font-display text-2xl sm:text-3xl font-semibold text-[#352A2A]">
-                Outside {maxRadiusKm} KM Delivery Area
+                Visit Our Goa Shop
               </h2>
 
-              <div className="mt-4 space-y-3 text-center text-sm leading-relaxed text-[#6E5B5B]">
+              <div className="mt-3 space-y-2 text-center text-sm leading-relaxed text-[#6E5B5B]">
                 <p className="font-medium text-[#352A2A]">
-                  Sorry! Home delivery is currently available only within 20 KM of Art Swaraj
-                  Flowers Shop.
+                  {distanceEvaluation?.distanceKm
+                    ? `Your location is ${distanceEvaluation.distanceKm} KM away — outside our ${maxRadiusKm} KM Goa home delivery radius.`
+                    : `Home delivery in Goa is available only within ${maxRadiusKm} KM of our boutique.`}
                 </p>
-                <p>Your location is outside our delivery area.</p>
                 <p>
-                  But don&apos;t worry! You can still visit our shop and enjoy our beautiful flower
-                  collection.
-                </p>
-                <p className="font-display text-lg italic text-[#D96C91]">
-                  We would love to welcome you!
+                  Visit our Goa shop directly to pick up fresh blooms or schedule a shop visit below!
                 </p>
               </div>
 
+              {/* Goa Shop Location Card + Google Maps Link */}
+              <div className="mt-5 rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] p-4 space-y-3">
+                <div className="flex items-start gap-3">
+                  <MapPin className="h-5 w-5 shrink-0 text-[#D96C91] mt-0.5" />
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[#D96C91]">
+                      ART SWARAJ FLOWERS — GOA BOUTIQUE
+                    </p>
+                    <p className="mt-1 text-sm font-medium text-[#352A2A]">{goaShopAddress}</p>
+                  </div>
+                </div>
+                <a
+                  href={goaMapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-full border border-[#D96C91] bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#D96C91] hover:bg-[#F8DDE5]/40 transition-colors"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  <span>Open Shop Location in Google Maps</span>
+                </a>
+              </div>
+
               {visitSaved ? (
-                <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center text-xs sm:text-sm text-emerald-800">
-                  <p className="font-semibold">Shop Visit Request Saved!</p>
+                <div className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center text-xs sm:text-sm text-emerald-800">
+                  <p className="font-semibold">Shop Visit Inquiry Sent!</p>
                   <p className="mt-1">
-                    Visit Date: <strong>{visitSaved.visitDate}</strong>
+                    Preferred Visit Date: <strong>{visitSaved.visitDate}</strong>
+                  </p>
+                  <p className="mt-1 text-xs">
+                    Our Goa boutique team has received your request and will welcome you!
                   </p>
                   <button
                     type="button"
                     onClick={() => {
                       setOutsideModalOpen(false);
-                      navigate('/account');
+                      setShowVisitForm(false);
+                      setVisitSaved(null);
                     }}
                     className="mt-3 rounded-full bg-[#D96C91] px-5 py-2 text-xs font-semibold text-white cursor-pointer"
                   >
-                    View My Account
+                    Done
                   </button>
                 </div>
               ) : showVisitForm ? (
-                <form onSubmit={handleSaveShopVisit} className="mt-6 space-y-4">
+                <form onSubmit={handleSaveShopVisit} className="mt-5 space-y-3.5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#352A2A]">Your Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={form.fullName}
+                        onChange={(e) => handleChange('fullName', e.target.value)}
+                        placeholder="Full name"
+                        className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-2 text-xs sm:text-sm text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#352A2A]">Phone</label>
+                      <input
+                        type="tel"
+                        value={form.phone}
+                        onChange={(e) => handleChange('phone', e.target.value)}
+                        placeholder="Mobile number"
+                        className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-2 text-xs sm:text-sm text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">Email *</label>
+                    <input
+                      type="email"
+                      required
+                      value={form.email}
+                      onChange={(e) => handleChange('email', e.target.value)}
+                      placeholder="you@example.com"
+                      className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-2 text-xs sm:text-sm text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                    />
+                  </div>
                   <div>
                     <label className="flex items-center gap-1.5 text-xs font-semibold text-[#352A2A]">
                       <Calendar className="h-3.5 w-3.5 text-[#D96C91]" />
@@ -858,16 +917,28 @@ export default function Checkout() {
                       min={new Date().toISOString().split('T')[0]}
                       value={visitDate}
                       onChange={(e) => setVisitDate(e.target.value)}
-                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] px-4 py-2.5 text-sm text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                      className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-2 text-xs sm:text-sm text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
                     />
                   </div>
-                  <div className="flex flex-wrap gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Message / Timing (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={visitNote}
+                      onChange={(e) => setVisitNote(e.target.value)}
+                      placeholder="e.g., Will visit around 5 PM for bouquet pickup"
+                      className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-2 text-xs sm:text-sm text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-3 pt-1">
                     <button
                       type="submit"
                       disabled={visitSubmitting}
                       className="flex-1 rounded-full bg-[#D96C91] px-5 py-3 text-sm font-semibold text-white hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
                     >
-                      {visitSubmitting ? 'Saving Visit Request...' : 'Confirm Shop Visit'}
+                      {visitSubmitting ? 'Sending Inquiry...' : 'Send Visit Request'}
                     </button>
                     <button
                       type="button"
@@ -879,13 +950,13 @@ export default function Checkout() {
                   </div>
                 </form>
               ) : (
-                <div className="mt-7 flex flex-col gap-3 sm:flex-row">
+                <div className="mt-6 flex flex-col gap-3 sm:flex-row">
                   <button
                     type="button"
                     onClick={() => setShowVisitForm(true)}
                     className="flex-1 rounded-full bg-[#D96C91] px-5 py-3.5 text-sm font-semibold text-white shadow-md hover:bg-[#B84D72] transition-colors cursor-pointer"
                   >
-                    Visit Our Shop
+                    Request Shop Visit
                   </button>
                   <button
                     type="button"

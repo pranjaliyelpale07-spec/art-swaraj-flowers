@@ -6,6 +6,7 @@ import {
   resolveFloralImage,
 } from '../Data/products';
 import {
+  DEFAULT_SHOP_SETTINGS,
   fetchCategoriesFromFirestore,
   fetchProductsFromFirestore,
   fetchShopSettings,
@@ -83,7 +84,7 @@ export function StoreProvider({ children }) {
   const [siteContent, setSiteContent] = useState(DEFAULT_SITE_CONTENT);
   const [productsFromLiveDb, setProductsFromLiveDb] = useState(false);
   const [categoriesFromLiveDb, setCategoriesFromLiveDb] = useState(false);
-  const [shopSettings, setShopSettings] = useState(null);
+  const [shopSettings, setShopSettings] = useState(DEFAULT_SHOP_SETTINGS);
   const [storeLoading, setStoreLoading] = useState(isFirebaseConfigured);
 
   const refreshStore = useCallback(async () => {
@@ -93,7 +94,7 @@ export function StoreProvider({ children }) {
       setSiteContent(DEFAULT_SITE_CONTENT);
       setProductsFromLiveDb(false);
       setCategoriesFromLiveDb(false);
-      setShopSettings(null);
+      setShopSettings(DEFAULT_SHOP_SETTINGS);
       setStoreLoading(false);
       return;
     }
@@ -140,7 +141,7 @@ export function StoreProvider({ children }) {
         setSiteContent(DEFAULT_SITE_CONTENT);
       }
 
-      setShopSettings(liveSettings);
+      setShopSettings(liveSettings || DEFAULT_SHOP_SETTINGS);
     } catch {
       setProducts(STATIC_PRODUCTS);
       setCategories(STATIC_CATEGORIES);

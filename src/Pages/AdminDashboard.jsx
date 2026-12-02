@@ -42,6 +42,7 @@ import {
   resolveFloralImage,
 } from '../Data/products';
 import {
+  DEFAULT_SHOP_SETTINGS,
   deleteCategoryFromFirestore,
   deleteInquiryFromFirestore,
   deleteProductFromFirestore,
@@ -54,6 +55,7 @@ import {
   updateInquiryStatus,
   updateOrderStatusSecurely,
 } from '../Firebase/services';
+import { geocodeAddressQuery, parseGoogleMapsCoords } from '../Utils/distance';
 import SalesCharts from '../Components/admin/SalesCharts';
 import { usePageTitle } from '../Components/PageMeta';
 
@@ -157,13 +159,14 @@ export default function AdminDashboard() {
 
   // Shop Settings Form
   const [settingsForm, setSettingsForm] = useState({
-    shopName: 'ART SWARAJ FLOWERS',
-    sangliAddress: '',
-    shopAddress: '',
-    shopLatitude: '',
-    shopLongitude: '',
-    deliveryRadiusKm: '20',
+    shopName: DEFAULT_SHOP_SETTINGS.shopName,
+    sangliAddress: DEFAULT_SHOP_SETTINGS.sangliAddress,
+    shopAddress: DEFAULT_SHOP_SETTINGS.shopAddress,
+    shopLatitude: String(DEFAULT_SHOP_SETTINGS.shopLatitude),
+    shopLongitude: String(DEFAULT_SHOP_SETTINGS.shopLongitude),
+    deliveryRadiusKm: String(DEFAULT_SHOP_SETTINGS.deliveryRadiusKm),
   });
+  const [goaMapsInput, setGoaMapsInput] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
 
   const loadDashboard = useCallback(async () => {
@@ -503,29 +506,40 @@ export default function AdminDashboard() {
 
   const handleFindShopCoordsFromAddress = async () => {
     if (!settingsForm.shopAddress.trim() || settingsForm.shopAddress.trim().length < 4) {
-      showToast('Please enter your shop city or street address first.', 'error');
+      showToast('Please enter your Goa shop address first.', 'error');
       return;
     }
-    try {
-      const resp = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
-          `${settingsForm.shopAddress.trim()}, India`
-        )}`
+    const found = await geocodeAddressQuery(`${settingsForm.shopAddress.trim()}, Goa, India`);
+    if (found) {
+      setSettingsForm((prev) => ({
+        ...prev,
+        shopLatitude: Number(found.lat).toFixed(6),
+        shopLongitude: Number(found.lng).toFixed(6),
+      }));
+      showToast('Goa shop coordinates found from address!');
+    } else {
+      showToast(
+        'Could not locate exact street. Paste your Google Maps link or use Goa GPS.',
+        'info'
       );
-      const data = await resp.json();
-      if (Array.isArray(data) && data.length > 0) {
-        setSettingsForm((prev) => ({
-          ...prev,
-          shopLatitude: Number(data[0].lat).toFixed(6),
-          shopLongitude: Number(data[0].lon).toFixed(6),
-        }));
-        showToast('Coordinates found from your shop address!');
-      } else {
-        showToast('Could not locate exact address. Try entering city name or use GPS.', 'info');
-      }
-    } catch {
-      showToast('Address lookup failed. Use Current Shop GPS or enter manually.', 'error');
     }
+  };
+
+  const handleExtractGoaMapsLink = () => {
+    const parsed = parseGoogleMapsCoords(goaMapsInput);
+    if (!parsed) {
+      showToast(
+        'Paste a full Google Maps URL (with @lat,lng) or "15.2850, 73.9745" coordinates.',
+        'error'
+      );
+      return;
+    }
+    setSettingsForm((prev) => ({
+      ...prev,
+      shopLatitude: parsed.lat.toFixed(6),
+      shopLongitude: parsed.lng.toFixed(6),
+    }));
+    showToast('Exact Goa coordinates extracted from Google Maps link!');
   };
 
   const handleSaveShopSettings = async (e) => {
@@ -1565,9 +1579,31 @@ export default function AdminDashboard() {
                       onChange={(e) =>
                         setSettingsForm({ ...settingsForm, shopAddress: e.target.value })
                       }
-                      placeholder="Enter your Goa storefront street address"
+                      placeholder="Shop No. 4, Jackfern Appts, opp. Multipurpose School, Borda, Margao, Goa 403601"
                       className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#352A2A]">
+                      Paste Google Maps Link or Coordinates (Optional)
+                    </label>
+                    <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
+                      <input
+                        type="text"
+                        value={goaMapsInput}
+                        onChange={(e) => setGoaMapsInput(e.target.value)}
+                        placeholder="https://www.google.com/maps/.../@15.2850,73.9745... or 15.2850, 73.9745"
+                        className="flex-1 rounded-2xl border border-[#F0D6DF] bg-white px-4 py-2.5 text-xs sm:text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleExtractGoaMapsLink}
+                        className="rounded-2xl bg-[#352A2A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#D96C91] transition-colors cursor-pointer"
+                      >
+                        Extract Pin
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

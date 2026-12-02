@@ -74,18 +74,18 @@ exports.validateDeliveryAndCreateOrder = onCall(async (request) => {
     }
 
     const settingsSnap = await db.collection('adminSettings').doc('storeConfig').get();
-    if (!settingsSnap.exists) {
-      throw new HttpsError('failed-precondition', 'Goa shop location settings have not been configured.');
-    }
-
-    const settings = settingsSnap.data();
-    const shopLat = Number(settings.shopLatitude);
-    const shopLng = Number(settings.shopLongitude);
+    const settings = settingsSnap.exists ? settingsSnap.data() : {};
+    const parsedLat = Number(settings.shopLatitude);
+    const parsedLng = Number(settings.shopLongitude);
+    const shopLat =
+      settings.shopLatitude !== undefined && settings.shopLatitude !== null && settings.shopLatitude !== '' && Number.isFinite(parsedLat)
+        ? parsedLat
+        : 15.285;
+    const shopLng =
+      settings.shopLongitude !== undefined && settings.shopLongitude !== null && settings.shopLongitude !== '' && Number.isFinite(parsedLng)
+        ? parsedLng
+        : 73.9745;
     const maxRadius = Number(settings.deliveryRadiusKm || 20);
-
-    if (!Number.isFinite(shopLat) || !Number.isFinite(shopLng)) {
-      throw new HttpsError('failed-precondition', 'Goa shop latitude and longitude are not configured.');
-    }
 
     distanceKm = calculateHaversineKm(shopLat, shopLng, customerLat, customerLng);
     if (distanceKm > maxRadius) {
