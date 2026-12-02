@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Clock, Mail, MapPin, Phone, Send, Sparkles } from 'lucide-react';
 import { useToast } from '../Context/ToastContext';
 import { useStore } from '../Context/StoreContext';
+import { createContactInquiry } from '../Firebase/services';
 import { usePageTitle } from '../Components/PageMeta';
 
 const INQUIRY_TYPES = [
@@ -23,13 +24,13 @@ export default function Contact() {
     topic: INQUIRY_TYPES[0],
     message: '',
   });
+  const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
-  const shopAddressDisplay =
-    shopSettings?.shopAddress ||
-    'Shop address & GPS coordinates are configured by the administrator in Store Settings.';
+  const sangliDisplay = shopSettings?.sangliAddress || 'Sangli Boutique (Address editable in Admin Settings)';
+  const goaDisplay = shopSettings?.shopAddress || 'Goa Boutique (Address editable in Admin Settings)';
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!form.name.trim() || !form.email.trim() || !form.message.trim()) {
       showToast('Please fill in your name, email, and message.', 'error');
@@ -40,15 +41,23 @@ export default function Contact() {
       return;
     }
 
-    setSubmitted(true);
-    setForm({
-      name: '',
-      email: '',
-      phone: '',
-      topic: INQUIRY_TYPES[0],
-      message: '',
-    });
-    showToast('Your floral concierge inquiry has been received. We reply within 2 hours.');
+    setSubmitting(true);
+    try {
+      await createContactInquiry(form);
+      setSubmitted(true);
+      setForm({
+        name: '',
+        email: '',
+        phone: '',
+        topic: INQUIRY_TYPES[0],
+        message: '',
+      });
+      showToast('Your inquiry has been sent to our Admin team! We reply within 2 hours.');
+    } catch (err) {
+      showToast(err.message || 'Could not send inquiry right now.', 'error');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -64,18 +73,18 @@ export default function Contact() {
           </h1>
           <p className="mt-3 text-sm sm:text-base text-[#6E5B5B]">
             Planning a luxury wedding, bespoke anniversary installation, or custom gift box? Our
-            atelier team is delighted to assist you.
+            Sangli &amp; Goa boutique teams are delighted to assist you.
           </p>
         </div>
       </section>
 
       <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-          {/* Contact Details */}
+          {/* Contact Details — 2 Locations */}
           <div className="lg:col-span-5 space-y-5">
             <div className="rounded-3xl border border-[#F0D6DF] bg-[#FFF9F2] p-6 sm:p-8 space-y-6">
               <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                {shopSettings?.shopName || 'ART SWARAJ FLOWERS'} Atelier
+                Our 2 Boutique Locations
               </h2>
 
               <div className="flex items-start gap-3.5">
@@ -83,8 +92,18 @@ export default function Contact() {
                   <MapPin className="h-5 w-5" />
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-[#352A2A]">Studio Location</p>
-                  <p className="mt-0.5 text-sm text-[#6E5B5B]">{shopAddressDisplay}</p>
+                  <p className="text-sm font-semibold text-[#352A2A]">1. Sangli Boutique</p>
+                  <p className="mt-0.5 text-sm text-[#6E5B5B]">{sangliDisplay}</p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#F8DDE5] text-[#D96C91]">
+                  <MapPin className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-[#352A2A]">2. Goa Boutique</p>
+                  <p className="mt-0.5 text-sm text-[#6E5B5B]">{goaDisplay}</p>
                 </div>
               </div>
 
@@ -93,10 +112,10 @@ export default function Contact() {
                   <Phone className="h-5 w-5" />
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-[#352A2A]">Delivery Radius</p>
+                  <p className="text-sm font-semibold text-[#352A2A]">Delivery Coverage</p>
                   <p className="mt-0.5 text-sm text-[#6E5B5B]">
-                    Home delivery within {shopSettings?.deliveryRadiusKm || 20} KM of our boutique;
-                    in-store visits welcome beyond {shopSettings?.deliveryRadiusKm || 20} KM.
+                    Direct delivery across Sangli &bull; {shopSettings?.deliveryRadiusKm || 20} KM
+                    express radius in Goa.
                   </p>
                 </div>
               </div>
@@ -122,9 +141,7 @@ export default function Contact() {
                 </div>
                 <div>
                   <p className="text-sm font-semibold text-[#352A2A]">Atelier Hours</p>
-                  <p className="mt-0.5 text-sm text-[#6E5B5B]">
-                    {siteContent.contactHours}
-                  </p>
+                  <p className="mt-0.5 text-sm text-[#6E5B5B]">{siteContent.contactHours}</p>
                 </div>
               </div>
             </div>
@@ -141,9 +158,9 @@ export default function Contact() {
               </h2>
 
               {submitted && (
-                <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] p-4 text-sm text-[#352A2A]">
-                  Thank you for writing to <strong>ART SWARAJ FLOWERS</strong>. Our senior floral
-                  stylist will contact you shortly.
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+                  Thank you for writing to <strong>ART SWARAJ FLOWERS</strong>. Your inquiry is
+                  saved and visible to our floral team.
                 </div>
               )}
 
@@ -218,17 +235,18 @@ export default function Contact() {
                   rows={4}
                   value={form.message}
                   onChange={(e) => setForm({ ...form, message: e.target.value })}
-                  placeholder="Share your preferred flower palette, delivery city, or event date..."
+                  placeholder="Share your preferred flower palette, city (Sangli or Goa), or event date..."
                   className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:border-[#D96C91] focus:bg-white focus:outline-none"
                 />
               </div>
 
               <button
                 type="submit"
-                className="inline-flex items-center gap-2 rounded-full bg-[#D96C91] px-7 py-3.5 text-sm font-semibold text-white shadow-md shadow-[#D96C91]/20 hover:bg-[#B84D72] transition-colors cursor-pointer"
+                disabled={submitting}
+                className="inline-flex items-center gap-2 rounded-full bg-[#D96C91] px-7 py-3.5 text-sm font-semibold text-white shadow-md shadow-[#D96C91]/20 hover:bg-[#B84D72] disabled:opacity-60 transition-colors cursor-pointer"
               >
                 <Send className="h-4 w-4" />
-                <span>Send Inquiry</span>
+                <span>{submitting ? 'Sending...' : 'Send Inquiry'}</span>
               </button>
             </form>
           </div>

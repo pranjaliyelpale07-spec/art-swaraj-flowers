@@ -44,6 +44,7 @@ exports.validateDeliveryAndCreateOrder = onCall(async (request) => {
     customerName,
     customerPhone,
     customerEmail,
+    city,
     deliveryAddress,
     customerLat,
     customerLng,
@@ -58,39 +59,43 @@ exports.validateDeliveryAndCreateOrder = onCall(async (request) => {
   if (!Array.isArray(items) || items.length === 0) {
     throw new HttpsError('invalid-argument', 'At least one flower item is required.');
   }
-  if (
-    typeof customerLat !== 'number' ||
-    typeof customerLng !== 'number' ||
-    !Number.isFinite(customerLat) ||
-    !Number.isFinite(customerLng)
-  ) {
-    throw new HttpsError('invalid-argument', 'Valid delivery coordinates are required.');
-  }
 
-  // 1. Read authoritative shop location from adminSettings
-  const settingsSnap = await db.collection('adminSettings').doc('storeConfig').get();
-  if (!settingsSnap.exists) {
-    throw new HttpsError('failed-precondition', 'Shop location settings have not been configured.');
-  }
+  const isSangliOrder = String(city || '').trim().toLowerCase() === 'sangli';
+  let distanceKm = 0;
 
-  const settings = settingsSnap.data();
-  const shopLat = Number(settings.shopLatitude);
-  const shopLng = Number(settings.shopLongitude);
-  const maxRadius = Number(settings.deliveryRadiusKm || 20);
+  if (!isSangliOrder) {
+    if (
+      typeof customerLat !== 'number' ||
+      typeof customerLng !== 'number' ||
+      !Number.isFinite(customerLat) ||
+      !Number.isFinite(customerLng)
+    ) {
+      throw new HttpsError('invalid-argument', 'Valid delivery coordinates are required for Goa.');
+    }
 
-  if (!Number.isFinite(shopLat) || !Number.isFinite(shopLng)) {
-    throw new HttpsError('failed-precondition', 'Shop latitude and longitude are not configured.');
-  }
+    const settingsSnap = await db.collection('adminSettings').doc('storeConfig').get();
+    if (!settingsSnap.exists) {
+      throw new HttpsError('failed-precondition', 'Goa shop location settings have not been configured.');
+    }
 
-  // 2. Compute authoritative Haversine distance
-  const distanceKm = calculateHaversineKm(shopLat, shopLng, customerLat, customerLng);
-  if (distanceKm > maxRadius) {
-    return {
-      eligible: false,
-      distanceKm,
-      maxRadiusKm: maxRadius,
-      message: `Delivery location is ${distanceKm} KM away, outside our ${maxRadius} KM radius.`,
-    };
+    const settings = settingsSnap.data();
+    const shopLat = Number(settings.shopLatitude);
+    const shopLng = Number(settings.shopLongitude);
+    const maxRadius = Number(settings.deliveryRadiusKm || 20);
+
+    if (!Number.isFinite(shopLat) || !Number.isFinite(shopLng)) {
+      throw new HttpsError('failed-precondition', 'Goa shop latitude and longitude are not configured.');
+    }
+
+    distanceKm = calculateHaversineKm(shopLat, shopLng, customerLat, customerLng);
+    if (distanceKm > maxRadius) {
+      return {
+        eligible: false,
+        distanceKm,
+        maxRadiusKm: maxRadius,
+        message: `Delivery location is ${distanceKm} KM away, outside our ${maxRadius} KM radius in Goa.`,
+      };
+    }
   }
 
   // 3. Atomic Firestore transaction for prices, stock validation, deduction, and order creation

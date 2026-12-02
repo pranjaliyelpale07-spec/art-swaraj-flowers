@@ -23,6 +23,8 @@ import { calculateHaversineKm, isValidCoordinate } from '../Utils/distance';
 import { createOrderSecurely, createShopVisitRequest } from '../Firebase/services';
 import { usePageTitle } from '../Components/PageMeta';
 
+const DELIVERY_CITIES = ['Sangli', 'Goa'];
+
 const DELIVERY_SLOTS = [
   'Morning Express (8:00 AM – 12:00 PM)',
   'Afternoon Atelier (12:00 PM – 4:00 PM)',
@@ -46,7 +48,7 @@ async function geocodeAddressString(queryStr) {
 }
 
 export default function Checkout() {
-  usePageTitle('Checkout & Delivery Check', 'Check delivery eligibility and confirm your floral order.');
+  usePageTitle('Checkout & Delivery', 'Select Sangli or Goa delivery and confirm your floral order.');
   const { cartItems, itemCount, subtotal, savings, deliveryFee, grandTotal, clearCart } = useCart();
   const { user, profile, isFirebaseConfigured } = useAuth();
   const { shopSettings } = useStore();
@@ -58,7 +60,7 @@ export default function Checkout() {
     phone: profile?.phone || '',
     email: profile?.email || user?.email || '',
     address: '',
-    city: '',
+    city: 'Sangli',
     pincode: '',
     deliverySlot: DELIVERY_SLOTS[0],
     customerLat: '',
@@ -71,26 +73,28 @@ export default function Checkout() {
   const [geocoding, setGeocoding] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Outside 20km Modal + Shop Visit Request state
+  // Outside 20km Modal + Shop Visit Request state (Goa)
   const [outsideModalOpen, setOutsideModalOpen] = useState(false);
   const [showVisitForm, setShowVisitForm] = useState(false);
   const [visitDate, setVisitDate] = useState('');
   const [visitSubmitting, setVisitSubmitting] = useState(false);
   const [visitSaved, setVisitSaved] = useState(null);
 
-  // Created order result
   const [createdOrder, setCreatedOrder] = useState(null);
 
-  const shopConfigured =
+  const isGoaSelected = form.city === 'Goa';
+
+  const goaShopConfigured =
     shopSettings &&
     isValidCoordinate(Number(shopSettings.shopLatitude), Number(shopSettings.shopLongitude));
 
   const maxRadiusKm = Number(shopSettings?.deliveryRadiusKm || 20);
 
   const distanceEvaluation = useMemo(() => {
+    if (!isGoaSelected) return null;
     const lat = Number(form.customerLat);
     const lng = Number(form.customerLng);
-    if (!shopConfigured || form.customerLat === '' || form.customerLng === '') {
+    if (!goaShopConfigured || form.customerLat === '' || form.customerLng === '') {
       return null;
     }
     if (!isValidCoordinate(lat, lng)) return null;
@@ -104,14 +108,22 @@ export default function Checkout() {
       distanceKm,
       withinRadius: distanceKm <= maxRadiusKm,
     };
-  }, [form.customerLat, form.customerLng, shopConfigured, shopSettings, maxRadiusKm]);
+  }, [isGoaSelected, form.customerLat, form.customerLng, goaShopConfigured, shopSettings, maxRadiusKm]);
 
   const handleChange = (field, value) => {
-    setForm((prev) => ({ ...prev, [field]: value }));
+    setForm((prev) => ({
+      ...prev,
+      [field]: value,
+      ...(field === 'city' && value === 'Sangli' ? { customerLat: '', customerLng: '' } : {}),
+    }));
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: '' }));
     }
-    if (field === 'city' || field === 'pincode' || field === 'address') {
+    if (field === 'city') {
+      setDetectedPlaceLabel('');
+      setErrors((prev) => ({ ...prev, coords: '' }));
+    }
+    if (field === 'pincode' || field === 'address') {
       setDetectedPlaceLabel('');
     }
   };
@@ -132,12 +144,12 @@ export default function Checkout() {
         setDetectedPlaceLabel('Current device GPS location detected');
         setErrors((prev) => ({ ...prev, coords: '' }));
         setLocating(false);
-        showToast('Your location was detected automatically.');
+        showToast('Your Goa location was detected automatically.');
       },
       (err) => {
         setLocating(false);
         showToast(
-          err.message || 'Location permission denied. Try "Check By Address / Pincode" instead.',
+          err.message || 'Location permission denied. Try "Check By Goa Address" instead.',
           'error'
         );
       },
@@ -146,11 +158,9 @@ export default function Checkout() {
   };
 
   const handleLookupAddressCoordinates = async (silent = false) => {
-    const queryStr = [form.address, form.city, form.pincode, 'India']
-      .filter(Boolean)
-      .join(', ');
+    const queryStr = [form.address, 'Goa', form.pincode, 'India'].filter(Boolean).join(', ');
     if (queryStr.trim().length < 5) {
-      if (!silent) showToast('Please enter your city or pincode first.', 'error');
+      if (!silent) showToast('Please enter your Goa address or pincode first.', 'error');
       return null;
     }
     setGeocoding(true);
@@ -162,25 +172,22 @@ export default function Checkout() {
           customerLat: found.lat.toFixed(6),
           customerLng: found.lng.toFixed(6),
         }));
-        setDetectedPlaceLabel(found.label || `${form.city} ${form.pincode}`);
+        setDetectedPlaceLabel(found.label || `Goa ${form.pincode}`);
         setErrors((prev) => ({ ...prev, coords: '' }));
-        if (!silent) showToast('Delivery area checked for your address.');
+        if (!silent) showToast('Delivery area checked for your Goa address.');
         return found;
       }
-      // Retry with just city + pincode if full street address didn't match Nominatim
-      if (form.city || form.pincode) {
-        const fallback = await geocodeAddressString(
-          [form.city, form.pincode, 'India'].filter(Boolean).join(', ')
-        );
+      if (form.pincode) {
+        const fallback = await geocodeAddressString(`Goa, ${form.pincode}, India`);
         if (fallback) {
           setForm((prev) => ({
             ...prev,
             customerLat: fallback.lat.toFixed(6),
             customerLng: fallback.lng.toFixed(6),
           }));
-          setDetectedPlaceLabel(fallback.label || `${form.city} ${form.pincode}`);
+          setDetectedPlaceLabel(fallback.label || `Goa ${form.pincode}`);
           setErrors((prev) => ({ ...prev, coords: '' }));
-          if (!silent) showToast('Delivery area checked using your city & pincode.');
+          if (!silent) showToast('Delivery area checked using your Goa pincode.');
           return fallback;
         }
       }
@@ -209,20 +216,22 @@ export default function Checkout() {
       nextErrors.email = 'Enter a valid email address.';
     }
     if (!form.address.trim() || form.address.trim().length < 6) {
-      nextErrors.address = 'Please provide complete street / apartment delivery address.';
+      nextErrors.address = 'Please provide complete street / house delivery address.';
     }
-    if (!form.city.trim()) {
-      nextErrors.city = 'Enter delivery city.';
+    if (!form.city) {
+      nextErrors.city = 'Select delivery city.';
     }
     if (!/^\d{6}$/.test(form.pincode.trim())) {
       nextErrors.pincode = 'Enter a valid 6-digit Indian pincode.';
     }
 
-    const latVal = latOverride ?? (form.customerLat === '' ? NaN : Number(form.customerLat));
-    const lngVal = lngOverride ?? (form.customerLng === '' ? NaN : Number(form.customerLng));
-    if (!isValidCoordinate(latVal, lngVal)) {
-      nextErrors.coords =
-        'Please tap "Check My Location" or "Check By Address" to verify 20 KM delivery.';
+    if (isGoaSelected) {
+      const latVal = latOverride ?? (form.customerLat === '' ? NaN : Number(form.customerLat));
+      const lngVal = lngOverride ?? (form.customerLng === '' ? NaN : Number(form.customerLng));
+      if (!isValidCoordinate(latVal, lngVal)) {
+        nextErrors.coords =
+          'Please tap "Use My Current Location" or "Check By Goa Address" to check delivery.';
+      }
     }
 
     setErrors(nextErrors);
@@ -235,8 +244,7 @@ export default function Checkout() {
     let activeLat = form.customerLat === '' ? null : Number(form.customerLat);
     let activeLng = form.customerLng === '' ? null : Number(form.customerLng);
 
-    // Auto-resolve address coordinates smoothly if user didn't click the check button yet
-    if (!isValidCoordinate(activeLat, activeLng) && (form.city.trim() || form.pincode.trim())) {
+    if (isGoaSelected && !isValidCoordinate(activeLat, activeLng)) {
       const resolved = await handleLookupAddressCoordinates(true);
       if (resolved) {
         activeLat = resolved.lat;
@@ -245,36 +253,37 @@ export default function Checkout() {
     }
 
     if (!validateFields(activeLat, activeLng)) {
-      showToast('Please complete your delivery address and check delivery availability.', 'error');
+      showToast('Please complete all required delivery details.', 'error');
       return;
     }
 
     if (!isFirebaseConfigured) {
-      showToast(
-        'Firebase backend is not configured yet. Add .env and deploy Cloud Functions to confirm orders.',
-        'error'
-      );
+      showToast('Firebase backend is not configured yet.', 'error');
       return;
     }
 
-    if (!shopConfigured) {
-      showToast(
-        'Shop location is not set yet. Ask the admin to save the shop address in Admin Settings.',
-        'error'
+    let computedDistanceKm = 0;
+
+    if (isGoaSelected) {
+      if (!goaShopConfigured) {
+        showToast(
+          'Goa shop location coordinates are not set yet. Admin must save Goa coordinates in Shop Location Settings.',
+          'error'
+        );
+        return;
+      }
+
+      computedDistanceKm = calculateHaversineKm(
+        Number(shopSettings.shopLatitude),
+        Number(shopSettings.shopLongitude),
+        activeLat,
+        activeLng
       );
-      return;
-    }
 
-    const liveDistance = calculateHaversineKm(
-      Number(shopSettings.shopLatitude),
-      Number(shopSettings.shopLongitude),
-      activeLat,
-      activeLng
-    );
-
-    if (liveDistance > maxRadiusKm) {
-      setOutsideModalOpen(true);
-      return;
+      if (computedDistanceKm > maxRadiusKm) {
+        setOutsideModalOpen(true);
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -283,25 +292,31 @@ export default function Checkout() {
         customerName: form.fullName.trim(),
         customerPhone: form.phone.replace(/\D/g, ''),
         customerEmail: form.email.trim(),
-        deliveryAddress: `${form.address.trim()}, ${form.city.trim()} - ${form.pincode.trim()}`,
-        customerLat: activeLat,
-        customerLng: activeLng,
+        city: form.city,
+        deliveryAddress: `${form.address.trim()}, ${form.city} - ${form.pincode.trim()}`,
+        customerLat: isGoaSelected ? activeLat : undefined,
+        customerLng: isGoaSelected ? activeLng : undefined,
+        distanceKm: computedDistanceKm,
         deliverySlot: form.deliverySlot,
         items: cartItems.map((item) => ({
           productId: item.id,
+          name: item.name,
+          category: item.category,
+          imageUrl: item.image,
+          unitPrice: item.price,
           quantity: item.quantity,
           giftNote: item.giftNote || '',
         })),
       });
 
-      if (!response.eligible) {
+      if (response.eligible === false) {
         setOutsideModalOpen(true);
         return;
       }
 
       setCreatedOrder(response);
       clearCart();
-      showToast(`Order #${response.orderId} confirmed (${response.distanceKm} km away)!`);
+      showToast(`Order #${response.orderId.slice(0, 8)} placed successfully!`);
     } catch (err) {
       showToast(err.message || 'Unable to place order right now.', 'error');
     } finally {
@@ -335,10 +350,10 @@ export default function Checkout() {
         })),
         visitDate,
         distanceKm: distanceEvaluation?.distanceKm || 0,
-        customerAddress: `${form.address.trim()}, ${form.city.trim()} ${form.pincode.trim()}`.trim(),
+        customerAddress: `${form.address.trim()}, ${form.city} ${form.pincode.trim()}`.trim(),
       });
       setVisitSaved(saved);
-      showToast('Shop Visit Request booked! Our boutique team will welcome you.');
+      showToast('Shop Visit Request booked! Our Goa boutique team will welcome you.');
     } catch (err) {
       showToast(err.message || 'Could not submit shop visit request.', 'error');
     } finally {
@@ -354,11 +369,12 @@ export default function Checkout() {
             <CheckCircle2 className="h-8 w-8" />
           </div>
           <h1 className="mt-5 font-display text-3xl sm:text-4xl font-semibold text-[#352A2A]">
-            Order Confirmed &amp; Stock Reserved
+            Order Placed Successfully
           </h1>
           <p className="mt-3 text-sm text-[#6E5B5B]">
             Order ID: <strong className="text-[#352A2A]">#{createdOrder.orderId}</strong> &bull;
-            Delivery Distance: <strong>{createdOrder.distanceKm} km</strong>
+            City: <strong>{form.city}</strong>
+            {isGoaSelected && createdOrder.distanceKm ? ` (${createdOrder.distanceKm} km)` : ''}
           </p>
           <p className="mt-2 text-sm font-semibold text-[#352A2A]">
             Order Total: {formatINR(createdOrder.totalAmount)}
@@ -421,19 +437,20 @@ export default function Checkout() {
             Delivery Details &amp; Checkout
           </h1>
           <p className="mt-1 text-sm text-[#6E5B5B]">
-            Enter your delivery address below — we automatically check if you are within our{' '}
-            {maxRadiusKm} KM fresh delivery zone.
+            Serving fresh blooms from our <strong>Sangli</strong> &amp; <strong>Goa</strong>{' '}
+            boutiques.
           </p>
         </div>
 
-        {isFirebaseConfigured && !shopConfigured && (
+        {isGoaSelected && isFirebaseConfigured && !goaShopConfigured && (
           <div className="mb-6 flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs sm:text-sm text-amber-900">
             <AlertCircle className="h-5 w-5 shrink-0 text-amber-700 mt-0.5" />
             <div>
-              <p className="font-semibold">Shop Location Not Set Yet</p>
+              <p className="font-semibold">Goa Shop Location Not Set Yet</p>
               <p className="mt-0.5">
-                The store owner must save the boutique location in{' '}
-                <strong>Admin Dashboard &rarr; Shop Location</strong> before distance checks can run.
+                The store owner must save the Goa shop location in{' '}
+                <strong>Admin Dashboard &rarr; Shop Location</strong> before Goa 20 KM checks can
+                run.
               </p>
             </div>
           </div>
@@ -499,37 +516,22 @@ export default function Checkout() {
                   {errors.email && <p className="mt-1 text-xs text-red-600">{errors.email}</p>}
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label htmlFor="address" className="block text-xs font-semibold text-[#352A2A]">
-                    Street / House / Landmark *
-                  </label>
-                  <textarea
-                    id="address"
-                    rows={2}
-                    value={form.address}
-                    onChange={(e) => handleChange('address', e.target.value)}
-                    placeholder="Flat / House No., Building, Area, Landmark"
-                    className={`mt-1.5 w-full rounded-2xl border bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5] ${
-                      errors.address ? 'border-red-400' : 'border-[#F0D6DF] focus:border-[#D96C91]'
-                    }`}
-                  />
-                  {errors.address && <p className="mt-1 text-xs text-red-600">{errors.address}</p>}
-                </div>
-
                 <div>
                   <label htmlFor="city" className="block text-xs font-semibold text-[#352A2A]">
-                    City / Town *
+                    City / State *
                   </label>
-                  <input
+                  <select
                     id="city"
-                    type="text"
                     value={form.city}
                     onChange={(e) => handleChange('city', e.target.value)}
-                    placeholder="e.g., Pune"
-                    className={`mt-1.5 w-full rounded-2xl border bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5] ${
-                      errors.city ? 'border-red-400' : 'border-[#F0D6DF] focus:border-[#D96C91]'
-                    }`}
-                  />
+                    className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 px-4 py-3 text-sm font-medium text-[#352A2A] focus:border-[#D96C91] focus:bg-white focus:outline-none cursor-pointer"
+                  >
+                    {DELIVERY_CITIES.map((cityName) => (
+                      <option key={cityName} value={cityName}>
+                        {cityName}
+                      </option>
+                    ))}
+                  </select>
                   {errors.city && <p className="mt-1 text-xs text-red-600">{errors.city}</p>}
                 </div>
 
@@ -551,121 +553,145 @@ export default function Checkout() {
                   {errors.pincode && <p className="mt-1 text-xs text-red-600">{errors.pincode}</p>}
                 </div>
 
-                {/* Simplified 1-Click 20 KM Delivery Check */}
-                <div className="sm:col-span-2 rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] p-4 sm:p-5 space-y-3">
-                  <div>
-                    <p className="text-sm font-semibold text-[#352A2A]">
-                      Quick {maxRadiusKm} KM Delivery Check
-                    </p>
-                    <p className="text-xs text-[#6E5B5B]">
-                      Tap either button below — no numbers or coordinates needed.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-col gap-2.5 sm:flex-row">
-                    <button
-                      type="button"
-                      onClick={handleUseBrowserGps}
-                      disabled={locating}
-                      className="flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-[#D96C91] px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
-                    >
-                      <Navigation className="h-3.5 w-3.5" />
-                      <span>{locating ? 'Detecting Location...' : 'Use My Current Location'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleLookupAddressCoordinates(false)}
-                      disabled={geocoding}
-                      className="flex-1 inline-flex items-center justify-center gap-2 rounded-full border border-[#F0D6DF] bg-white px-4 py-2.5 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] disabled:opacity-60 cursor-pointer"
-                    >
-                      <MapPin className="h-3.5 w-3.5 text-[#D96C91]" />
-                      <span>{geocoding ? 'Checking Address...' : 'Check By City & Pincode'}</span>
-                    </button>
-                  </div>
-
-                  {detectedPlaceLabel && (
-                    <p className="text-[11px] text-[#6E5B5B] truncate">
-                      Detected location: <span className="font-medium text-[#352A2A]">{detectedPlaceLabel}</span>
-                    </p>
-                  )}
-
-                  {errors.coords && <p className="text-xs text-red-600">{errors.coords}</p>}
-
-                  {distanceEvaluation && (
-                    <div
-                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3 text-xs sm:text-sm font-semibold ${
-                        distanceEvaluation.withinRadius
-                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          : 'bg-rose-50 text-rose-800 border border-rose-200'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        {distanceEvaluation.withinRadius ? (
-                          <CheckCircle2 className="h-4.5 w-4.5 text-emerald-600 shrink-0" />
-                        ) : (
-                          <AlertCircle className="h-4.5 w-4.5 text-rose-600 shrink-0" />
-                        )}
-                        {distanceEvaluation.withinRadius
-                          ? `Delivery Available! (${distanceEvaluation.distanceKm} KM from our shop)`
-                          : `Outside Delivery Area (${distanceEvaluation.distanceKm} KM away)`}
-                      </span>
-                      {!distanceEvaluation.withinRadius && (
-                        <button
-                          type="button"
-                          onClick={() => setOutsideModalOpen(true)}
-                          className="rounded-full bg-[#D96C91] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                        >
-                          Visit Our Shop
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Optional collapsed fallback */}
-                  <button
-                    type="button"
-                    onClick={() => setShowManualCoords((prev) => !prev)}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6E5B5B] hover:text-[#D96C91] cursor-pointer"
-                  >
-                    <ChevronDown
-                      className={`h-3.5 w-3.5 transition-transform ${
-                        showManualCoords ? 'rotate-180' : ''
-                      }`}
-                    />
-                    <span>Optional: Enter GPS coordinates manually</span>
-                  </button>
-
-                  {showManualCoords && (
-                    <div className="grid grid-cols-2 gap-3 pt-1">
-                      <div>
-                        <label className="block text-[11px] font-medium text-[#6E5B5B]">
-                          Latitude
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          value={form.customerLat}
-                          onChange={(e) => handleChange('customerLat', e.target.value)}
-                          placeholder="e.g., 19.0760"
-                          className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-white px-3 py-2 text-xs text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-[#6E5B5B]">
-                          Longitude
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          value={form.customerLng}
-                          onChange={(e) => handleChange('customerLng', e.target.value)}
-                          placeholder="e.g., 72.8777"
-                          className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-white px-3 py-2 text-xs text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  )}
+                <div className="sm:col-span-2">
+                  <label htmlFor="address" className="block text-xs font-semibold text-[#352A2A]">
+                    Full Delivery Address *
+                  </label>
+                  <textarea
+                    id="address"
+                    rows={2}
+                    value={form.address}
+                    onChange={(e) => handleChange('address', e.target.value)}
+                    placeholder={
+                      form.city === 'Sangli'
+                        ? 'Enter any delivery address in Sangli (Flat / House No., Area, Landmark)'
+                        : 'Flat / House No., Building, Area, Landmark in Goa'
+                    }
+                    className={`mt-1.5 w-full rounded-2xl border bg-[#FFF9F2]/50 px-4 py-3 text-sm text-[#352A2A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5] ${
+                      errors.address ? 'border-red-400' : 'border-[#F0D6DF] focus:border-[#D96C91]'
+                    }`}
+                  />
+                  {errors.address && <p className="mt-1 text-xs text-red-600">{errors.address}</p>}
                 </div>
+
+                {/* Show Location Check ONLY when Goa is selected */}
+                {isGoaSelected && (
+                  <div className="sm:col-span-2 rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] p-4 sm:p-5 space-y-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[#352A2A]">
+                        Goa {maxRadiusKm} KM Delivery Check
+                      </p>
+                      <p className="text-xs text-[#6E5B5B]">
+                        Tap below to check if your Goa location is within {maxRadiusKm} KM of our
+                        Goa shop.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-col gap-2.5 sm:flex-row">
+                      <button
+                        type="button"
+                        onClick={handleUseBrowserGps}
+                        disabled={locating}
+                        className="flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-[#D96C91] px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
+                      >
+                        <Navigation className="h-3.5 w-3.5" />
+                        <span>{locating ? 'Detecting Location...' : 'Use My Current Location'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleLookupAddressCoordinates(false)}
+                        disabled={geocoding}
+                        className="flex-1 inline-flex items-center justify-center gap-2 rounded-full border border-[#F0D6DF] bg-white px-4 py-2.5 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] disabled:opacity-60 cursor-pointer"
+                      >
+                        <MapPin className="h-3.5 w-3.5 text-[#D96C91]" />
+                        <span>{geocoding ? 'Checking Address...' : 'Check By Goa Address'}</span>
+                      </button>
+                    </div>
+
+                    {detectedPlaceLabel && (
+                      <p className="text-[11px] text-[#6E5B5B] truncate">
+                        Detected location:{' '}
+                        <span className="font-medium text-[#352A2A]">{detectedPlaceLabel}</span>
+                      </p>
+                    )}
+
+                    {errors.coords && <p className="text-xs text-red-600">{errors.coords}</p>}
+
+                    {distanceEvaluation && (
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3 text-xs sm:text-sm font-semibold ${
+                          distanceEvaluation.withinRadius
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-rose-50 text-rose-800 border border-rose-200'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          {distanceEvaluation.withinRadius ? (
+                            <CheckCircle2 className="h-4.5 w-4.5 text-emerald-600 shrink-0" />
+                          ) : (
+                            <AlertCircle className="h-4.5 w-4.5 text-rose-600 shrink-0" />
+                          )}
+                          {distanceEvaluation.withinRadius
+                            ? `Delivery Available! (${distanceEvaluation.distanceKm} KM from our Goa shop)`
+                            : `Outside Delivery Area (${distanceEvaluation.distanceKm} KM away)`}
+                        </span>
+                        {!distanceEvaluation.withinRadius && (
+                          <button
+                            type="button"
+                            onClick={() => setOutsideModalOpen(true)}
+                            className="rounded-full bg-[#D96C91] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            Visit Our Shop
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowManualCoords((prev) => !prev)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6E5B5B] hover:text-[#D96C91] cursor-pointer"
+                    >
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${
+                          showManualCoords ? 'rotate-180' : ''
+                        }`}
+                      />
+                      <span>Optional: Enter GPS coordinates manually</span>
+                    </button>
+
+                    {showManualCoords && (
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#6E5B5B]">
+                            Latitude
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            value={form.customerLat}
+                            onChange={(e) => handleChange('customerLat', e.target.value)}
+                            placeholder="e.g., 15.2993"
+                            className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-white px-3 py-2 text-xs text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#6E5B5B]">
+                            Longitude
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            value={form.customerLng}
+                            onChange={(e) => handleChange('customerLng', e.target.value)}
+                            placeholder="e.g., 74.1240"
+                            className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-white px-3 py-2 text-xs text-[#352A2A] focus:border-[#D96C91] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="sm:col-span-2">
                   <label htmlFor="deliverySlot" className="block text-xs font-semibold text-[#352A2A]">
@@ -726,7 +752,7 @@ export default function Checkout() {
                 )}
 
                 <div className="flex justify-between text-[#6E5B5B]">
-                  <dt>Chilled Delivery</dt>
+                  <dt>Chilled Delivery ({form.city})</dt>
                   <dd className="font-medium text-[#352A2A]">
                     {deliveryFee === 0 ? 'Complimentary' : formatINR(deliveryFee)}
                   </dd>
@@ -746,21 +772,25 @@ export default function Checkout() {
                 <Lock className="h-4 w-4" />
                 <span>
                   {submitting
-                    ? 'Confirming Order...'
+                    ? 'Placing Order...'
                     : `Confirm & Place Order • ${formatINR(grandTotal)}`}
                 </span>
               </button>
 
               <div className="mt-4 flex items-center justify-center gap-2 text-xs text-[#6E5B5B]">
                 <ShieldCheck className="h-4 w-4 text-[#D96C91]" />
-                <span>Verified {maxRadiusKm} KM Delivery &amp; Fresh Bloom Guarantee</span>
+                <span>
+                  {form.city === 'Sangli'
+                    ? 'Direct Sangli Home Delivery'
+                    : `Verified ${maxRadiusKm} KM Goa Delivery`}
+                </span>
               </div>
             </div>
           </aside>
         </form>
       </div>
 
-      {/* Outside 20 KM Delivery Modal */}
+      {/* Outside 20 KM Delivery Modal (Goa) */}
       <AnimatePresence>
         {outsideModalOpen && (
           <motion.div
@@ -802,7 +832,7 @@ export default function Checkout() {
                 <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center text-xs sm:text-sm text-emerald-800">
                   <p className="font-semibold">Shop Visit Request Saved!</p>
                   <p className="mt-1">
-                    Visit Date: <strong>{visitSaved.visitDate}</strong> &bull; Status: Pending
+                    Visit Date: <strong>{visitSaved.visitDate}</strong>
                   </p>
                   <button
                     type="button"
@@ -812,7 +842,7 @@ export default function Checkout() {
                     }}
                     className="mt-3 rounded-full bg-[#D96C91] px-5 py-2 text-xs font-semibold text-white cursor-pointer"
                   >
-                    View Visit Request
+                    View My Account
                   </button>
                 </div>
               ) : showVisitForm ? (

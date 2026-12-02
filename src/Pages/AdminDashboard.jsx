@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  AlertTriangle,
-  Boxes,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -17,6 +15,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  MessageSquare,
   Navigation,
   Package,
   Plus,
@@ -25,7 +24,6 @@ import {
   Settings,
   ShoppingBag,
   Sparkles,
-  Store,
   Trash2,
   Upload,
   Users,
@@ -45,6 +43,7 @@ import {
 } from '../Data/products';
 import {
   deleteCategoryFromFirestore,
+  deleteInquiryFromFirestore,
   deleteProductFromFirestore,
   fetchAdminDashboardData,
   saveCategoryInFirestore,
@@ -52,8 +51,8 @@ import {
   saveShopSettings,
   saveSiteContentInFirestore,
   syncAllStarterDataToFirestore,
+  updateInquiryStatus,
   updateOrderStatusSecurely,
-  updateShopVisitStatus,
 } from '../Firebase/services';
 import SalesCharts from '../Components/admin/SalesCharts';
 import { usePageTitle } from '../Components/PageMeta';
@@ -64,10 +63,9 @@ const TABS = [
   { id: 'products', label: 'Products', icon: Flower2 },
   { id: 'cms', label: 'Website Content', icon: FileEdit },
   { id: 'orders', label: 'Orders', icon: ShoppingBag },
-  { id: 'inventory', label: 'Inventory', icon: Boxes },
+  { id: 'inquiries', label: 'Inquiries', icon: MessageSquare },
   { id: 'payments', label: 'Payments', icon: CreditCard },
   { id: 'customers', label: 'Customers', icon: Users },
-  { id: 'visits', label: 'Shop Visits', icon: Store },
   { id: 'settings', label: 'Shop Location', icon: Settings },
 ];
 
@@ -81,7 +79,7 @@ const ORDER_STATUSES = [
   'Rejected',
 ];
 
-const VISIT_STATUSES = ['Pending', 'Confirmed', 'Completed', 'Cancelled'];
+const INQUIRY_STATUSES = ['New', 'In Progress', 'Resolved'];
 
 function formatTimestamp(ts) {
   if (!ts) return '—';
@@ -115,7 +113,7 @@ export default function AdminDashboard() {
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [users, setUsers] = useState([]);
-  const [shopVisits, setShopVisits] = useState([]);
+  const [inquiries, setInquiries] = useState([]);
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [adminCategoryFilter, setAdminCategoryFilter] = useState('All');
 
@@ -160,6 +158,7 @@ export default function AdminDashboard() {
   // Shop Settings Form
   const [settingsForm, setSettingsForm] = useState({
     shopName: 'ART SWARAJ FLOWERS',
+    sangliAddress: '',
     shopAddress: '',
     shopLatitude: '',
     shopLongitude: '',
@@ -198,7 +197,7 @@ export default function AdminDashboard() {
       setProducts(data.products || []);
       setCategories(data.categories || []);
       setUsers(data.users || []);
-      setShopVisits(data.shopVisits || []);
+      setInquiries(data.inquiries || []);
 
       if (data.siteContent) {
         setCmsForm({ ...DEFAULT_SITE_CONTENT, ...data.siteContent });
@@ -206,6 +205,7 @@ export default function AdminDashboard() {
       if (data.settings) {
         setSettingsForm({
           shopName: data.settings.shopName || 'ART SWARAJ FLOWERS',
+          sangliAddress: data.settings.sangliAddress || '',
           shopAddress: data.settings.shopAddress || '',
           shopLatitude:
             data.settings.shopLatitude !== undefined ? String(data.settings.shopLatitude) : '',
@@ -236,22 +236,20 @@ export default function AdminDashboard() {
       0
     );
     const totalProducts = products.length;
-    const availableStock = products.reduce((s, p) => s + Number(p.stock || 0), 0);
     const pendingPayments = activeOrders.filter((o) => o.paymentStatus === 'Pending').length;
     const completedPayments = activeOrders.filter((o) => o.paymentStatus === 'Paid').length;
-    const visitRequestsCount = shopVisits.length;
+    const inquiriesCount = inquiries.length;
 
     return {
       totalRevenue,
       totalOrders,
       totalFlowersSold,
       totalProducts,
-      availableStock,
       pendingPayments,
       completedPayments,
-      visitRequestsCount,
+      inquiriesCount,
     };
-  }, [orders, products, shopVisits]);
+  }, [orders, products, inquiries]);
 
   const customerRows = useMemo(() => {
     return users.map((u) => {
@@ -439,19 +437,6 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleQuickRestock = async (prod, delta = 10) => {
-    try {
-      await saveProductInFirestore({
-        ...prod,
-        stock: Math.max(0, Number(prod.stock || 0) + delta),
-      });
-      showToast(`Updated stock for "${prod.name}".`);
-      await Promise.all([loadDashboard(), refreshStore()]);
-    } catch (err) {
-      showToast(err.message || 'Could not update stock.', 'error');
-    }
-  };
-
   // Website CMS save
   const handleSaveCms = async (e) => {
     e.preventDefault();
@@ -477,13 +462,24 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleVisitStatusChange = async (visitId, visitStatus) => {
+  const handleInquiryStatusChange = async (inquiryId, status) => {
     try {
-      await updateShopVisitStatus(visitId, visitStatus);
-      showToast(`Shop visit updated to ${visitStatus}.`);
+      await updateInquiryStatus(inquiryId, status);
+      showToast(`Inquiry updated to ${status}.`);
       await loadDashboard();
     } catch (err) {
-      showToast(err.message || 'Failed to update shop visit.', 'error');
+      showToast(err.message || 'Failed to update inquiry status.', 'error');
+    }
+  };
+
+  const handleDeleteInquiry = async (inquiryId) => {
+    if (!window.confirm('Delete this customer inquiry?')) return;
+    try {
+      await deleteInquiryFromFirestore(inquiryId);
+      showToast('Inquiry deleted.');
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message || 'Failed to delete inquiry.', 'error');
     }
   };
 
@@ -534,16 +530,29 @@ export default function AdminDashboard() {
 
   const handleSaveShopSettings = async (e) => {
     e.preventDefault();
+    const hasGoaCoords =
+      settingsForm.shopLatitude !== '' || settingsForm.shopLongitude !== '';
     const lat = Number(settingsForm.shopLatitude);
     const lng = Number(settingsForm.shopLongitude);
-    if (!settingsForm.shopAddress.trim() || !Number.isFinite(lat) || !Number.isFinite(lng)) {
-      showToast('Enter actual shop address, latitude, and longitude.', 'error');
+
+    if (!settingsForm.sangliAddress.trim() && !settingsForm.shopAddress.trim()) {
+      showToast('Enter at least one boutique address (Sangli or Goa).', 'error');
+      return;
+    }
+    if (
+      (settingsForm.shopAddress.trim() || hasGoaCoords) &&
+      (!settingsForm.shopAddress.trim() || !Number.isFinite(lat) || !Number.isFinite(lng))
+    ) {
+      showToast(
+        'Enter Goa shop address, latitude, and longitude to enable 20 KM delivery check for Goa.',
+        'error'
+      );
       return;
     }
     setSavingSettings(true);
     try {
       await saveShopSettings(settingsForm);
-      showToast('Shop location and 20 KM delivery settings saved.');
+      showToast('Sangli & Goa shop location settings saved.');
       await Promise.all([loadDashboard(), refreshStore()]);
     } catch (err) {
       showToast(err.message || 'Failed to save shop settings.', 'error');
@@ -562,10 +571,9 @@ export default function AdminDashboard() {
     { label: 'Total Orders', value: metrics.totalOrders, icon: ShoppingBag },
     { label: 'Total Flowers Sold', value: metrics.totalFlowersSold, icon: Flower2 },
     { label: 'Total Products', value: metrics.totalProducts, icon: Package },
-    { label: 'Available Stock', value: metrics.availableStock, icon: Boxes },
     { label: 'Pending Payments', value: metrics.pendingPayments, icon: Clock },
     { label: 'Completed Payments', value: metrics.completedPayments, icon: CheckCircle2 },
-    { label: 'Shop Visit Requests', value: metrics.visitRequestsCount, icon: Store },
+    { label: 'Customer Inquiries', value: metrics.inquiriesCount, icon: MessageSquare },
   ];
 
   return (
@@ -1304,65 +1312,6 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {/* INVENTORY MANAGEMENT */}
-            {activeTab === 'inventory' && (
-              <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
-                <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                  Live Stock &amp; Inventory
-                </h2>
-                <div className="mt-5 overflow-x-auto">
-                  <table className="w-full min-w-[680px] text-left text-xs sm:text-sm">
-                    <thead>
-                      <tr className="border-b border-[#F0D6DF] text-[11px] uppercase tracking-wider text-[#6E5B5B]">
-                        <th className="py-3 pr-4">Flower Name</th>
-                        <th className="py-3 pr-4">Total Stock</th>
-                        <th className="py-3 pr-4">Sold Quantity</th>
-                        <th className="py-3 pr-4">Remaining Stock</th>
-                        <th className="py-3 pr-4">Alert</th>
-                        <th className="py-3">Quick Restock</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#F0D6DF]/60">
-                      {products.map((prod) => {
-                        const remaining = Number(prod.stock || 0);
-                        const sold = Number(prod.soldCount || 0);
-                        const lowStock = remaining <= 5;
-                        return (
-                          <tr key={prod.id}>
-                            <td className="py-3.5 pr-4 font-semibold text-[#352A2A]">{prod.name}</td>
-                            <td className="py-3.5 pr-4">{remaining + sold}</td>
-                            <td className="py-3.5 pr-4">{sold}</td>
-                            <td className="py-3.5 pr-4 font-bold">{remaining}</td>
-                            <td className="py-3.5 pr-4">
-                              {lowStock ? (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
-                                  <AlertTriangle className="h-3.5 w-3.5" />
-                                  Low Stock
-                                </span>
-                              ) : (
-                                <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-                                  Healthy
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3.5">
-                              <button
-                                type="button"
-                                onClick={() => handleQuickRestock(prod, 10)}
-                                className="rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-1 text-xs font-semibold text-[#D96C91] hover:border-[#D96C91] cursor-pointer"
-                              >
-                                +10 Stems
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
             {/* PAYMENT MANAGEMENT */}
             {activeTab === 'payments' && (
               <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm space-y-4">
@@ -1463,66 +1412,78 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {/* SHOP VISIT MANAGEMENT */}
-            {activeTab === 'visits' && (
+            {/* CUSTOMER INQUIRIES MANAGEMENT */}
+            {activeTab === 'inquiries' && (
               <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
                 <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                  Out-of-Radius Shop Visit Requests ({shopVisits.length})
+                  Customer Inquiries ({inquiries.length})
                 </h2>
-                {shopVisits.length === 0 ? (
+                {inquiries.length === 0 ? (
                   <p className="mt-4 text-sm text-[#6E5B5B]">
-                    No shop visit requests submitted yet.
+                    No customer inquiries submitted yet. Inquiries submitted on the Contact Us page will appear here.
                   </p>
                 ) : (
                   <div className="mt-5 overflow-x-auto">
-                    <table className="w-full min-w-[760px] text-left text-xs sm:text-sm">
+                    <table className="w-full min-w-[820px] text-left text-xs sm:text-sm">
                       <thead>
                         <tr className="border-b border-[#F0D6DF] text-[11px] uppercase tracking-wider text-[#6E5B5B]">
-                          <th className="py-3 pr-4">Customer Name</th>
-                          <th className="py-3 pr-4">Phone Number</th>
-                          <th className="py-3 pr-4">Selected Flowers</th>
-                          <th className="py-3 pr-4">Quantity</th>
-                          <th className="py-3 pr-4">Visit Date</th>
-                          <th className="py-3">Visit Status</th>
+                          <th className="py-3 pr-4">Customer</th>
+                          <th className="py-3 pr-4">Contact</th>
+                          <th className="py-3 pr-4">Topic</th>
+                          <th className="py-3 pr-4">Message</th>
+                          <th className="py-3 pr-4">Submitted</th>
+                          <th className="py-3 pr-4">Status</th>
+                          <th className="py-3">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F0D6DF]/60">
-                        {shopVisits.map((visit) => {
-                          const totalQty = (visit.selectedProducts || []).reduce(
-                            (s, p) => s + Number(p.quantity || 0),
-                            0
-                          );
-                          return (
-                            <tr key={visit.id}>
-                              <td className="py-3.5 pr-4 font-semibold text-[#352A2A]">
-                                {visit.customerName}
-                              </td>
-                              <td className="py-3.5 pr-4 text-[#6E5B5B]">{visit.phone}</td>
-                              <td className="py-3.5 pr-4 text-xs text-[#352A2A]">
-                                {(visit.selectedProducts || []).map((p) => p.name).join(', ')}
-                              </td>
-                              <td className="py-3.5 pr-4 font-semibold">{totalQty}</td>
-                              <td className="py-3.5 pr-4 text-xs text-[#6E5B5B]">
-                                {visit.visitDate || '—'}
-                              </td>
-                              <td className="py-3.5">
-                                <select
-                                  value={visit.visitStatus}
-                                  onChange={(e) =>
-                                    handleVisitStatusChange(visit.id, e.target.value)
-                                  }
-                                  className="rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-1.5 text-xs font-semibold text-[#352A2A] cursor-pointer"
-                                >
-                                  {VISIT_STATUSES.map((st) => (
-                                    <option key={st} value={st}>
-                                      {st}
-                                    </option>
-                                  ))}
-                                </select>
-                              </td>
-                            </tr>
-                          );
-                        })}
+                        {inquiries.map((inq) => (
+                          <tr key={inq.id}>
+                            <td className="py-3.5 pr-4 font-semibold text-[#352A2A]">
+                              {inq.name}
+                            </td>
+                            <td className="py-3.5 pr-4 text-xs text-[#6E5B5B]">
+                              <p>{inq.email}</p>
+                              {inq.phone && <p className="mt-0.5">{inq.phone}</p>}
+                            </td>
+                            <td className="py-3.5 pr-4">
+                              <span className="rounded-full bg-[#FFF9F2] border border-[#F0D6DF] px-2.5 py-1 text-xs font-medium text-[#352A2A]">
+                                {inq.topic || 'General Inquiry'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 pr-4 max-w-xs text-xs text-[#352A2A]">
+                              <p className="line-clamp-3 whitespace-pre-wrap">{inq.message}</p>
+                            </td>
+                            <td className="py-3.5 pr-4 text-xs text-[#6E5B5B]">
+                              {inq.createdAt ? new Date(inq.createdAt).toLocaleString('en-IN') : '—'}
+                            </td>
+                            <td className="py-3.5 pr-4">
+                              <select
+                                value={inq.status || 'New'}
+                                onChange={(e) =>
+                                  handleInquiryStatusChange(inq.id, e.target.value)
+                                }
+                                className="rounded-full border border-[#F0D6DF] bg-[#FFF9F2] px-3 py-1.5 text-xs font-semibold text-[#352A2A] cursor-pointer"
+                              >
+                                {INQUIRY_STATUSES.map((st) => (
+                                  <option key={st} value={st}>
+                                    {st}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-3.5">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteInquiry(inq.id)}
+                                className="rounded-full border border-red-200 p-2 text-red-500 hover:bg-red-50 cursor-pointer"
+                                title="Delete Inquiry"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   </div>
@@ -1530,19 +1491,19 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {/* SHOP LOCATION & 20 KM DELIVERY SETTINGS */}
+            {/* SHOP LOCATIONS & GOA 20 KM DELIVERY SETTINGS */}
             {activeTab === 'settings' && (
               <form
                 onSubmit={handleSaveShopSettings}
-                className="max-w-2xl rounded-3xl border border-[#F0D6DF] bg-white/90 p-6 sm:p-8 backdrop-blur-md shadow-sm space-y-5"
+                className="max-w-2xl rounded-3xl border border-[#F0D6DF] bg-white/90 p-6 sm:p-8 backdrop-blur-md shadow-sm space-y-6"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                      Shop Location &amp; 20 KM Delivery Settings
+                      Sangli &amp; Goa Shop Locations
                     </h2>
                     <p className="text-xs text-[#6E5B5B]">
-                      Configure your actual boutique coordinates for Haversine delivery checks.
+                      Sangli orders go through directly for any Sangli address. Goa orders verify 20 KM delivery radius using the Goa boutique coordinates below.
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -1552,7 +1513,7 @@ export default function AdminDashboard() {
                       className="inline-flex items-center gap-1.5 rounded-full bg-[#F8DDE5] px-4 py-2 text-xs font-semibold text-[#352A2A] hover:bg-[#D96C91] hover:text-white transition-colors cursor-pointer"
                     >
                       <Navigation className="h-3.5 w-3.5" />
-                      Use Current Shop GPS
+                      Use Goa GPS
                     </button>
                     <button
                       type="button"
@@ -1560,7 +1521,7 @@ export default function AdminDashboard() {
                       className="inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF] bg-white px-4 py-2 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] transition-colors cursor-pointer"
                     >
                       <MapPin className="h-3.5 w-3.5 text-[#D96C91]" />
-                      Find From Address
+                      Find Goa Coords
                     </button>
                   </div>
                 </div>
@@ -1575,69 +1536,86 @@ export default function AdminDashboard() {
                   />
                 </div>
 
-                <div>
+                <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/40 p-4 space-y-2">
                   <label className="block text-xs font-semibold text-[#352A2A]">
-                    Actual Shop Address *
+                    1. Sangli Boutique Address
                   </label>
                   <textarea
                     rows={2}
-                    required
-                    value={settingsForm.shopAddress}
+                    value={settingsForm.sangliAddress}
                     onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, shopAddress: e.target.value })
+                      setSettingsForm({ ...settingsForm, sangliAddress: e.target.value })
                     }
-                    placeholder="Enter your real storefront street address and city"
-                    className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
+                    placeholder="Enter your Sangli shop street address"
+                    className="w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
                   />
+                  <p className="text-[11px] text-[#6E5B5B]">
+                    Customers selecting Sangli at checkout can place orders directly without GPS/radius checks.
+                  </p>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/40 p-4 space-y-4">
                   <div>
                     <label className="block text-xs font-semibold text-[#352A2A]">
-                      Shop Latitude *
+                      2. Goa Boutique Address (20 KM Delivery Zone)
                     </label>
-                    <input
-                      type="number"
-                      step="any"
-                      required
-                      value={settingsForm.shopLatitude}
+                    <textarea
+                      rows={2}
+                      value={settingsForm.shopAddress}
                       onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, shopLatitude: e.target.value })
+                        setSettingsForm({ ...settingsForm, shopAddress: e.target.value })
                       }
-                      placeholder="Latitude"
-                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
+                      placeholder="Enter your Goa storefront street address"
+                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#352A2A]">
-                      Shop Longitude *
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      required
-                      value={settingsForm.shopLongitude}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, shopLongitude: e.target.value })
-                      }
-                      placeholder="Longitude"
-                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#352A2A]">
-                      Radius (KM)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="100"
-                      value={settingsForm.deliveryRadiusKm}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, deliveryRadiusKm: e.target.value })
-                      }
-                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
-                    />
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#352A2A]">
+                        Goa Latitude
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={settingsForm.shopLatitude}
+                        onChange={(e) =>
+                          setSettingsForm({ ...settingsForm, shopLatitude: e.target.value })
+                        }
+                        placeholder="Latitude"
+                        className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#352A2A]">
+                        Goa Longitude
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={settingsForm.shopLongitude}
+                        onChange={(e) =>
+                          setSettingsForm({ ...settingsForm, shopLongitude: e.target.value })
+                        }
+                        placeholder="Longitude"
+                        className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#352A2A]">
+                        Goa Radius (KM)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="100"
+                        value={settingsForm.deliveryRadiusKm}
+                        onChange={(e) =>
+                          setSettingsForm({ ...settingsForm, deliveryRadiusKm: e.target.value })
+                        }
+                        className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
+                      />
+                    </div>
                   </div>
                 </div>
 

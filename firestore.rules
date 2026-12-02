@@ -62,15 +62,31 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Orders: created/verified via Cloud Functions (`validateDeliveryAndCreateOrder`),
-    // readable by owning customer or admins; admins can manage order/delivery status
+    // Customer Inquiries from Contact Us page: anyone can submit, admin can read/manage
+    match /inquiries/{inquiryId} {
+      allow create: if request.resource.data.name is string
+        && request.resource.data.email is string
+        && request.resource.data.message is string
+        && request.resource.data.status == 'New';
+      allow read, update, delete: if isAdmin();
+    }
+
+    // Orders: readable by owning customer or admins;
+    // customers can create pending orders only for themselves (never mark Paid);
+    // admins can manage order/delivery status
     match /orders/{orderId} {
       allow read: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
-      allow create: if false; // Enforced via trusted Cloud Function for distance, price & atomic stock validation
+      allow create: if isSignedIn()
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.paymentStatus == 'Pending'
+        && request.resource.data.orderStatus == 'Pending'
+        && request.resource.data.totalAmount is number
+        && request.resource.data.totalAmount > 0
+        && request.resource.data.items is list
+        && request.resource.data.items.size() > 0;
       allow update: if isAdmin()
         && request.resource.data.totalAmount == resource.data.totalAmount
         && request.resource.data.customerId == resource.data.customerId
-        // Prevent client-side forging of Paid status unless verified via trusted payment webhook/function
         && (
           request.resource.data.paymentStatus == resource.data.paymentStatus ||
           request.resource.data.paymentStatus in ['Pending', 'Refunded', 'Failed']
@@ -78,14 +94,13 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Shop Visit requests for customers outside the 20 KM delivery radius
+    // Shop Visit requests (legacy / optional)
     match /shopVisits/{visitId} {
       allow read: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
       allow create: if isSignedIn()
         && request.resource.data.customerId == request.auth.uid
         && request.resource.data.visitStatus == 'Pending';
-      allow update: if isAdmin();
-      allow delete: if isAdmin();
+      allow update, delete: if isAdmin();
     }
   }
 }

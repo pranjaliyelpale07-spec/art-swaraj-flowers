@@ -6,8 +6,10 @@ export default function Footer() {
   const year = new Date().getFullYear();
   const { categories, siteContent, shopSettings } = useStore();
 
-  const shopAddressDisplay =
-    shopSettings?.shopAddress || 'Shop address configurable in Admin Store Settings';
+  const sangliAddress =
+    shopSettings?.sangliAddress || 'Sangli Boutique (Set address in Admin Settings)';
+  const goaAddress =
+    shopSettings?.shopAddress || 'Goa Boutique (Set address in Admin Settings)';
 
   return (
     <footer className="border-t border-[#F0D6DF] bg-[#FFF9F2] text-[#352A2A]">
@@ -103,7 +105,15 @@ export default function Footer() {
             <ul className="space-y-3 text-sm text-[#6E5B5B]">
               <li className="flex items-start gap-2.5">
                 <MapPin className="h-4.5 w-4.5 text-[#D96C91] shrink-0 mt-0.5" />
-                <span>{shopAddressDisplay}</span>
+                <span>
+                  <strong className="text-[#352A2A]">Sangli:</strong> {sangliAddress}
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <MapPin className="h-4.5 w-4.5 text-[#D96C91] shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-[#352A2A]">Goa:</strong> {goaAddress}
+                </span>
               </li>
               <li className="flex items-center gap-2.5">
                 <Phone className="h-4.5 w-4.5 text-[#D96C91] shrink-0" />

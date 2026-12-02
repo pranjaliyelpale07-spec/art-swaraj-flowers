@@ -14,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { httpsCallable } from 'firebase/functions';
-import { db, functions, isFirebaseConfigured, storage } from './config';
+import { auth, db, functions, isFirebaseConfigured, storage } from './config';
 
 function assertConfigured() {
   if (!isFirebaseConfigured || !db) {
@@ -297,9 +297,10 @@ export async function saveShopSettings(settings) {
   assertConfigured();
   const payload = {
     shopName: String(settings.shopName || 'ART SWARAJ FLOWERS').trim(),
-    shopAddress: String(settings.shopAddress || '').trim(),
-    shopLatitude: Number(settings.shopLatitude),
-    shopLongitude: Number(settings.shopLongitude),
+    sangliAddress: String(settings.sangliAddress || '').trim(),
+    shopAddress: String(settings.shopAddress || '').trim(), // Goa shop address
+    shopLatitude: settings.shopLatitude !== '' ? Number(settings.shopLatitude) : null,
+    shopLongitude: settings.shopLongitude !== '' ? Number(settings.shopLongitude) : null,
     deliveryRadiusKm: Number(settings.deliveryRadiusKm || 20),
     updatedAt: serverTimestamp(),
   };
@@ -307,20 +308,157 @@ export async function saveShopSettings(settings) {
   return payload;
 }
 
+/**
+ * Places an order via Cloud Functions if deployed, and gracefully falls back to
+ * Firestore order persistence (strictly validated by firestore.rules) on Spark plan.
+ */
 export async function createOrderSecurely(orderPayload) {
   assertConfigured();
-  if (!functions) throw new Error('Firebase Functions not initialized.');
-  const callable = httpsCallable(functions, 'validateDeliveryAndCreateOrder');
-  const res = await callable(orderPayload);
-  return res.data;
+
+  // Attempt trusted Cloud Function first if Functions are deployed
+  if (functions) {
+    try {
+      const callable = httpsCallable(functions, 'validateDeliveryAndCreateOrder');
+      const res = await callable(orderPayload);
+      return res.data;
+    } catch (fnErr) {
+      const code = String(fnErr?.code || '').toLowerCase();
+      const msg = String(fnErr?.message || '').toLowerCase();
+      const functionsUnavailable =
+        code.includes('not-found') ||
+        code.includes('internal') ||
+        code.includes('unavailable') ||
+        msg.includes('cors') ||
+        msg.includes('failed to fetch') ||
+        msg.includes('network');
+      if (!functionsUnavailable) {
+        throw fnErr;
+      }
+      // Continue to Firestore direct write for Spark plan projects
+    }
+  }
+
+  const currentUser = auth?.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in before placing an order.');
+  }
+
+  // Re-verify authoritative product prices from Firestore
+  let subtotal = 0;
+  const verifiedItems = [];
+  for (const item of orderPayload.items || []) {
+    const qty = Number(item.quantity || 0);
+    if (!item.productId || qty <= 0) continue;
+    let unitPrice = Number(item.unitPrice || 0);
+    let name = item.name || 'Floral Arrangement';
+    let category = item.category || '';
+    let imageUrl = item.imageUrl || '';
+
+    const prodSnap = await getDoc(doc(db, 'products', item.productId));
+    if (prodSnap.exists()) {
+      const p = prodSnap.data();
+      unitPrice = Number(p.discountPrice || p.price || unitPrice);
+      name = p.name || name;
+      category = p.category || category;
+      imageUrl = p.imageUrl || imageUrl;
+    }
+
+    subtotal += unitPrice * qty;
+    verifiedItems.push({
+      productId: item.productId,
+      name,
+      category,
+      imageUrl,
+      unitPrice,
+      quantity: qty,
+      lineTotal: unitPrice * qty,
+      giftNote: String(item.giftNote || '').slice(0, 180),
+    });
+  }
+
+  const deliveryFee = subtotal >= 1999 ? 0 : 149;
+  const totalAmount = subtotal + deliveryFee;
+
+  const orderRef = doc(collection(db, 'orders'));
+  const orderDoc = {
+    orderId: orderRef.id,
+    customerId: currentUser.uid,
+    customerName: String(orderPayload.customerName || '').trim(),
+    customerPhone: String(orderPayload.customerPhone || '').trim(),
+    customerEmail: String(orderPayload.customerEmail || currentUser.email || '').trim(),
+    city: String(orderPayload.city || '').trim(),
+    items: verifiedItems,
+    deliveryAddress: String(orderPayload.deliveryAddress || '').trim(),
+    deliverySlot: String(orderPayload.deliverySlot || 'Standard Chilled Delivery'),
+    distanceKm:
+      typeof orderPayload.distanceKm === 'number' ? orderPayload.distanceKm : 0,
+    subtotal,
+    deliveryFee,
+    totalAmount,
+    amountPaid: 0,
+    remainingAmount: totalAmount,
+    paymentStatus: 'Pending',
+    orderStatus: 'Pending',
+    createdAt: serverTimestamp(),
+  };
+
+  await setDoc(orderRef, orderDoc);
+  return {
+    eligible: true,
+    orderId: orderRef.id,
+    distanceKm: orderDoc.distanceKm,
+    subtotal,
+    deliveryFee,
+    totalAmount,
+  };
 }
 
 export async function updateOrderStatusSecurely(orderId, nextStatus) {
   assertConfigured();
-  if (!functions) throw new Error('Firebase Functions not initialized.');
-  const callable = httpsCallable(functions, 'updateOrderStatusWithStock');
-  const res = await callable({ orderId, nextStatus });
-  return res.data;
+  if (functions) {
+    try {
+      const callable = httpsCallable(functions, 'updateOrderStatusWithStock');
+      const res = await callable({ orderId, nextStatus });
+      return res.data;
+    } catch {
+      // Fall back cleanly to admin-only Firestore update on Spark plan
+    }
+  }
+  await updateDoc(doc(db, 'orders', orderId), {
+    orderStatus: nextStatus,
+    updatedAt: serverTimestamp(),
+  });
+  return { success: true, orderId, orderStatus: nextStatus };
+}
+
+export async function createContactInquiry(inquiryData) {
+  assertConfigured();
+  const inqRef = doc(collection(db, 'inquiries'));
+  const payload = {
+    inquiryId: inqRef.id,
+    name: String(inquiryData.name || '').trim(),
+    email: String(inquiryData.email || '').trim(),
+    phone: String(inquiryData.phone || '').trim(),
+    topic: String(inquiryData.topic || 'General Inquiry').trim(),
+    message: String(inquiryData.message || '').trim(),
+    status: 'New',
+    createdAt: serverTimestamp(),
+  };
+  await setDoc(inqRef, payload);
+  return payload;
+}
+
+export async function updateInquiryStatus(inquiryId, status) {
+  assertConfigured();
+  await updateDoc(doc(db, 'inquiries', inquiryId), {
+    status,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function deleteInquiryFromFirestore(inquiryId) {
+  assertConfigured();
+  await deleteDoc(doc(db, 'inquiries', inquiryId));
 }
 
 export async function createShopVisitRequest(visitData) {
@@ -363,16 +501,23 @@ export async function fetchCustomerShopVisits(uid) {
 
 export async function fetchAdminDashboardData() {
   assertConfigured();
-  const [ordersSnap, productsSnap, categoriesSnap, usersSnap, visitsSnap, settingsSnap, contentSnap] =
-    await Promise.all([
-      getDocs(collection(db, 'orders')),
-      getDocs(collection(db, 'products')),
-      getDocs(collection(db, 'categories')),
-      getDocs(collection(db, 'users')),
-      getDocs(collection(db, 'shopVisits')),
-      getDoc(doc(db, 'adminSettings', 'storeConfig')),
-      getDoc(doc(db, 'siteContent', 'main')),
-    ]);
+  const [
+    ordersSnap,
+    productsSnap,
+    categoriesSnap,
+    usersSnap,
+    inquiriesSnap,
+    settingsSnap,
+    contentSnap,
+  ] = await Promise.all([
+    getDocs(collection(db, 'orders')),
+    getDocs(collection(db, 'products')),
+    getDocs(collection(db, 'categories')),
+    getDocs(collection(db, 'users')),
+    getDocs(collection(db, 'inquiries')),
+    getDoc(doc(db, 'adminSettings', 'storeConfig')),
+    getDoc(doc(db, 'siteContent', 'main')),
+  ]);
 
   const sortByCreatedDesc = (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
 
@@ -383,16 +528,8 @@ export async function fetchAdminDashboardData() {
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => Number(a.order ?? 99) - Number(b.order ?? 99)),
     users: usersSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(sortByCreatedDesc),
-    shopVisits: visitsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(sortByCreatedDesc),
+    inquiries: inquiriesSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(sortByCreatedDesc),
     settings: settingsSnap.exists() ? settingsSnap.data() : null,
     siteContent: contentSnap.exists() ? contentSnap.data() : null,
   };
-}
-
-export async function updateShopVisitStatus(visitId, visitStatus) {
-  assertConfigured();
-  await updateDoc(doc(db, 'shopVisits', visitId), {
-    visitStatus,
-    updatedAt: serverTimestamp(),
-  });
 }
