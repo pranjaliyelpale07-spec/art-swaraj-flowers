@@ -3,6 +3,36 @@ import { useToast } from './ToastContext';
 
 const CartContext = createContext(null);
 const CART_STORAGE_KEY = 'art_swaraj_flowers_cart_v1';
+const PENDING_CART_STORAGE_KEY = 'art_swaraj_pending_cart_v1';
+
+export function queuePendingCartItem(product, quantity = 1, giftNote = '', redirectTo = '/cart') {
+  try {
+    sessionStorage.setItem(
+      PENDING_CART_STORAGE_KEY,
+      JSON.stringify({ product, quantity, giftNote, redirectTo })
+    );
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+export function readPendingCartItem() {
+  try {
+    const raw = sessionStorage.getItem(PENDING_CART_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingCartItem() {
+  try {
+    sessionStorage.removeItem(PENDING_CART_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors cleanly
+  }
+}
 
 function loadInitialCart() {
   try {

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { formatINR } from '../Data/products';
 import { useStore } from '../Context/StoreContext';
-import { useCart } from '../Context/CartContext';
+import { queuePendingCartItem, useCart } from '../Context/CartContext';
 import { useAuth } from '../Context/AuthContext';
 import { useToast } from '../Context/ToastContext';
 import ProductCard from '../Components/ProductCard';
@@ -85,10 +85,12 @@ export default function ProductDetails() {
       return;
     }
     if (!user) {
+      const dest = goCheckout ? '/checkout' : '/cart';
+      queuePendingCartItem(product, quantity, giftNote.trim(), dest);
       showToast('Please sign in or create an account to add flowers to your bag.', 'info');
       navigate('/auth', {
         state: {
-          from: goCheckout ? '/checkout' : `/product/${product.id}`,
+          from: dest,
           productName: product.name,
           pendingCartItem: { product, quantity, giftNote: giftNote.trim() },
         },

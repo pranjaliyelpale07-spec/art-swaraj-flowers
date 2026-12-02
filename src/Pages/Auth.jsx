@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../Context/AuthContext';
 import { useToast } from '../Context/ToastContext';
-import { useCart } from '../Context/CartContext';
+import {
+  clearPendingCartItem,
+  readPendingCartItem,
+  useCart,
+} from '../Context/CartContext';
 import { usePageTitle } from '../Components/PageMeta';
 
 export default function Auth() {
@@ -36,8 +40,10 @@ export default function Auth() {
   const location = useLocation();
 
   const redirectTarget = location.state?.from || '/shop';
-  const selectedProductName = location.state?.productName || '';
-  const pendingCartItem = location.state?.pendingCartItem || null;
+  const storedPending = readPendingCartItem();
+  const selectedProductName =
+    location.state?.productName || storedPending?.product?.name || '';
+  const handledAuthRef = useRef(false);
 
   usePageTitle(
     mode === 'signup'
@@ -48,11 +54,30 @@ export default function Auth() {
     'Sign in or register at ART SWARAJ FLOWERS to explore bouquets and place orders.'
   );
 
-  useEffect(() => {
-    if (user) {
-      navigate(redirectTarget, { replace: true });
+  const commitPendingCartAndRedirect = useCallback(() => {
+    const activePending = location.state?.pendingCartItem || readPendingCartItem();
+    let dest = location.state?.from || activePending?.redirectTo || redirectTarget;
+
+    if (activePending?.product) {
+      addToCart(
+        activePending.product,
+        activePending.quantity || 1,
+        activePending.giftNote || ''
+      );
+      if (!location.state?.from) {
+        dest = activePending.redirectTo || '/cart';
+      }
     }
-  }, [user, navigate, redirectTarget]);
+    clearPendingCartItem();
+    navigate(dest, { replace: true });
+  }, [addToCart, location.state, navigate, redirectTarget]);
+
+  useEffect(() => {
+    if (user && !submitting && !handledAuthRef.current) {
+      handledAuthRef.current = true;
+      commitPendingCartAndRedirect();
+    }
+  }, [user, submitting, commitPendingCartAndRedirect]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -97,14 +122,8 @@ export default function Auth() {
         showToast('Welcome back to ART SWARAJ FLOWERS!');
       }
 
-      if (pendingCartItem?.product) {
-        addToCart(
-          pendingCartItem.product,
-          pendingCartItem.quantity || 1,
-          pendingCartItem.giftNote || ''
-        );
-      }
-      navigate(redirectTarget, { replace: true });
+      handledAuthRef.current = true;
+      commitPendingCartAndRedirect();
     } catch (err) {
       setErrorMsg(err.message || 'Authentication failed. Please verify your details.');
     } finally {

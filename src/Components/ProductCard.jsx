@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, ShoppingBag, Star } from 'lucide-react';
-import { useCart } from '../Context/CartContext';
+import { queuePendingCartItem, useCart } from '../Context/CartContext';
 import { useAuth } from '../Context/AuthContext';
 import { useToast } from '../Context/ToastContext';
 import { formatINR, resolveFloralImage } from '../Data/products';
@@ -45,10 +45,11 @@ export default function ProductCard({ product }) {
       return;
     }
     if (!user) {
+      queuePendingCartItem(product, 1, '', '/cart');
       showToast('Please sign in or create an account to add flowers to your bag.', 'info');
       navigate('/auth', {
         state: {
-          from: `/product/${product.id}`,
+          from: '/cart',
           productName: product.name,
           pendingCartItem: { product, quantity: 1, giftNote: '' },
         },

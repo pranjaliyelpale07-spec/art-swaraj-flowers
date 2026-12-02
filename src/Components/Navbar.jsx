@@ -193,7 +193,7 @@ export default function Navbar() {
           ) : (
             <Link
               to="/auth"
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF] bg-white px-3.5 py-2 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] hover:text-[#D96C91] transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF] bg-white px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] hover:text-[#D96C91] transition-colors"
             >
               <User className="h-3.5 w-3.5 text-[#D96C91]" />
               <span>Sign In</span>
