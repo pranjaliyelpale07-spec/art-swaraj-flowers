@@ -1,18 +1,83 @@
-import pinkRoseHero from '../Assets/images/pink-rose-hero.jpg';
-import heroBanner from '../Assets/images/hero-banner.jpg';
-import roseBouquet from '../Assets/images/rose-bouquet.jpg';
-import crimsonRoseBox from '../Assets/images/crimson-rose-box.jpg';
-import birthdayFlowers from '../Assets/images/birthday-flowers.jpg';
-import anniversaryFlowers from '../Assets/images/anniversary-flowers.jpg';
-import weddingFlowers from '../Assets/images/wedding-flowers.jpg';
-import peonyDelight from '../Assets/images/peony-delight.jpg';
-import lilyFlowers from '../Assets/images/lily-flowers.jpg';
-import pottedOrchid from '../Assets/images/potted-orchid.jpg';
-import pinkOrchid from '../Assets/images/pink-orchid.jpg';
-import whiteOrchid from '../Assets/images/white-orchid.jpg';
-import mixedBouquets from '../Assets/images/mixed-bouquets.jpg';
-import premiumArrangements from '../Assets/images/premium-arrangements.jpg';
-import atelierCraft from '../Assets/images/atelier-craft.jpg';
+const pinkRoseHero = '/images/pink-rose-hero.jpg';
+const heroBanner = '/images/hero-banner.jpg';
+const roseBouquet = '/images/rose-bouquet.jpg';
+const crimsonRoseBox = '/images/crimson-rose-box.jpg';
+const birthdayFlowers = '/images/birthday-flowers.jpg';
+const anniversaryFlowers = '/images/anniversary-flowers.jpg';
+const weddingFlowers = '/images/wedding-flowers.jpg';
+const peonyDelight = '/images/peony-delight.jpg';
+const lilyFlowers = '/images/lily-flowers.jpg';
+const pottedOrchid = '/images/potted-orchid.jpg';
+const pinkOrchid = '/images/pink-orchid.jpg';
+const whiteOrchid = '/images/white-orchid.jpg';
+const mixedBouquets = '/images/mixed-bouquets.jpg';
+const premiumArrangements = '/images/premium-arrangements.jpg';
+const atelierCraft = '/images/atelier-craft.jpg';
+
+const IMAGE_KEYS = [
+  'pink-rose-hero',
+  'hero-banner',
+  'rose-bouquet',
+  'crimson-rose-box',
+  'birthday-flowers',
+  'anniversary-flowers',
+  'wedding-flowers',
+  'peony-delight',
+  'lily-flowers',
+  'potted-orchid',
+  'pink-orchid',
+  'white-orchid',
+  'mixed-bouquets',
+  'premium-arrangements',
+  'atelier-craft',
+];
+
+export const ATELIER_IMAGE_GALLERY = [
+  { label: 'Blush Roses', url: roseBouquet },
+  { label: 'Peach Garden Roses', url: birthdayFlowers },
+  { label: 'Crimson & Pink Roses', url: crimsonRoseBox },
+  { label: 'Tulips & Blooms', url: anniversaryFlowers },
+  { label: 'Bridal Ivory', url: weddingFlowers },
+  { label: 'Stargazer Lilies', url: peonyDelight },
+  { label: 'White Lilies', url: lilyFlowers },
+  { label: 'White Orchid', url: pottedOrchid },
+  { label: 'Pink Orchid', url: pinkOrchid },
+  { label: 'Mixed Meadow', url: mixedBouquets },
+  { label: 'Luxury Arrangement', url: premiumArrangements },
+  { label: 'Atelier Craft', url: atelierCraft },
+];
+
+/**
+ * Normalizes legacy Vite dev paths (/src/Assets/images/...) or hashed /assets/... paths
+ * to stable /images/*.jpg URLs so images load reliably across localhost, Vercel, and Firestore.
+ */
+export function resolveFloralImage(rawUrl, fallbackHint = '') {
+  if (typeof rawUrl === 'string' && rawUrl.trim()) {
+    const trimmed = rawUrl.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('data:image/')) {
+      return trimmed;
+    }
+    for (const key of IMAGE_KEYS) {
+      if (trimmed.includes(key)) {
+        return `/images/${key}.jpg`;
+      }
+    }
+    if (trimmed.startsWith('/images/')) {
+      return trimmed;
+    }
+  }
+
+  const hint = String(fallbackHint || '').toLowerCase();
+  if (hint.includes('orchid')) return pottedOrchid;
+  if (hint.includes('lily') || hint.includes('lilies')) return peonyDelight;
+  if (hint.includes('wedding') || hint.includes('bridal')) return weddingFlowers;
+  if (hint.includes('birthday')) return birthdayFlowers;
+  if (hint.includes('anniversary')) return anniversaryFlowers;
+  if (hint.includes('mixed')) return mixedBouquets;
+  if (hint.includes('premium') || hint.includes('imperial')) return premiumArrangements;
+  if (hint.includes('atelier') || hint.includes('about')) return atelierCraft;
+  return roseBouquet;
+}
 
 export const BRAND_IMAGES = {
   heroMain: birthdayFlowers,

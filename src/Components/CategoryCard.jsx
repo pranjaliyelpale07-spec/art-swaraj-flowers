@@ -1,7 +1,17 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight } from 'lucide-react';
+import { resolveFloralImage } from '../Data/products';
 
 export default function CategoryCard({ category }) {
+  const [hasError, setHasError] = useState(false);
+  const primarySrc = resolveFloralImage(category.image, category.name);
+  const activeSrc = hasError ? resolveFloralImage('', category.name) : primarySrc;
+
+  useEffect(() => {
+    setHasError(false);
+  }, [category.image]);
+
   return (
     <Link
       to={`/shop?category=${encodeURIComponent(category.name)}`}
@@ -9,9 +19,10 @@ export default function CategoryCard({ category }) {
     >
       <div className="relative aspect-[4/3] w-full overflow-hidden">
         <img
-          src={category.image}
+          src={activeSrc}
           alt={category.name}
           loading="lazy"
+          onError={() => setHasError(true)}
           className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-108"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-[#352A2A]/60 via-[#352A2A]/10 to-transparent" />

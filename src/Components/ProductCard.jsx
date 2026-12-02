@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, ShoppingBag, Star } from 'lucide-react';
 import { useCart } from '../Context/CartContext';
 import { useAuth } from '../Context/AuthContext';
 import { useToast } from '../Context/ToastContext';
-import { formatINR } from '../Data/products';
+import { formatINR, resolveFloralImage } from '../Data/products';
 
 export default function ProductCard({ product }) {
   const { addToCart } = useCart();
@@ -12,6 +12,14 @@ export default function ProductCard({ product }) {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [imgLoaded, setImgLoaded] = useState(false);
+  const [hasError, setHasError] = useState(false);
+
+  const primarySrc = resolveFloralImage(product.image, `${product.category} ${product.name}`);
+  const activeSrc = hasError ? resolveFloralImage('', product.category) : primarySrc;
+
+  useEffect(() => {
+    setHasError(false);
+  }, [product.image]);
 
   const outOfStock = product.fromFirestore && Number(product.stock ?? 0) <= 0;
 
@@ -60,10 +68,14 @@ export default function ProductCard({ product }) {
       >
         {!imgLoaded && <div className="absolute inset-0 skeleton-shimmer" />}
         <img
-          src={product.image}
+          src={activeSrc}
           alt={product.name}
           loading="lazy"
           onLoad={() => setImgLoaded(true)}
+          onError={() => {
+            setHasError(true);
+            setImgLoaded(true);
+          }}
           className={`h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-105 ${
             imgLoaded ? 'opacity-100' : 'opacity-0'
           }`}

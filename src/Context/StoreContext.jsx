@@ -3,6 +3,7 @@ import {
   CATEGORIES as STATIC_CATEGORIES,
   DEFAULT_SITE_CONTENT,
   PRODUCTS as STATIC_PRODUCTS,
+  resolveFloralImage,
 } from '../Data/products';
 import {
   fetchCategoriesFromFirestore,
@@ -24,6 +25,13 @@ function normalizeFirestoreProduct(docData) {
         ? Math.round(((basePrice - effectivePrice) / basePrice) * 100)
         : 0;
 
+  const hint = `${docData.category || ''} ${docData.name || ''}`;
+  const resolvedImage = resolveFloralImage(docData.imageUrl || docData.image, hint);
+  const rawGallery = Array.isArray(docData.gallery) ? docData.gallery : [];
+  const resolvedGallery = rawGallery.length
+    ? rawGallery.map((g) => resolveFloralImage(g, hint)).filter(Boolean)
+    : [resolvedImage];
+
   return {
     id: docData.productId || docData.id,
     name: docData.name,
@@ -33,10 +41,8 @@ function normalizeFirestoreProduct(docData) {
     discount,
     rating: Number(docData.rating || 4.9),
     reviewCount: Number(docData.reviewCount || 0),
-    image: docData.imageUrl || docData.image,
-    gallery: docData.gallery?.length
-      ? docData.gallery
-      : [docData.imageUrl || docData.image].filter(Boolean),
+    image: resolvedImage,
+    gallery: resolvedGallery,
     isBestSeller: Boolean(docData.isBestSeller || docData.isFeatured),
     isNewArrival: Boolean(docData.isNewArrival),
     stemsCount: docData.stemsCount || '20 Luxury Stems',
@@ -64,7 +70,7 @@ function normalizeFirestoreCategory(docData) {
     name: docData.name,
     tagline: docData.tagline || '',
     description: docData.description || '',
-    image: docData.imageUrl || docData.image || '',
+    image: resolveFloralImage(docData.imageUrl || docData.image, docData.name),
     order: Number(docData.order ?? 99),
     isActive: docData.isActive !== false,
     fromFirestore: true,
@@ -124,7 +130,12 @@ export function StoreProvider({ children }) {
       }
 
       if (liveContent) {
-        setSiteContent({ ...DEFAULT_SITE_CONTENT, ...liveContent });
+        setSiteContent({
+          ...DEFAULT_SITE_CONTENT,
+          ...liveContent,
+          heroImageUrl: resolveFloralImage(liveContent.heroImageUrl, 'birthday'),
+          aboutImageUrl: resolveFloralImage(liveContent.aboutImageUrl, 'atelier'),
+        });
       } else {
         setSiteContent(DEFAULT_SITE_CONTENT);
       }

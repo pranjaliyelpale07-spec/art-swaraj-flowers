@@ -86,6 +86,45 @@ export async function seedCategoriesToFirestore(staticCategories) {
   await batch.commit();
 }
 
+async function compressImageToDataUrl(file, maxWidth = 640, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file selected.'));
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadOrInlineImage(folderId, file) {
+  if (storage) {
+    try {
+      const url = await Promise.race([
+        uploadProductImage(folderId, file),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Storage timeout')), 4500)
+        ),
+      ]);
+      if (url) return url;
+    } catch {
+      // Fall back cleanly to compressed data URL when Firebase Storage is unavailable on Spark plan
+    }
+  }
+  return compressImageToDataUrl(file);
+}
+
 export async function saveCategoryInFirestore(categoryData, imageFile = null) {
   assertConfigured();
   const rawSlug = String(categoryData.name || 'category')
@@ -95,12 +134,8 @@ export async function saveCategoryInFirestore(categoryData, imageFile = null) {
   const id = categoryData.id || categoryData.categoryId || `${rawSlug}-${Date.now().toString(36)}`;
   let imageUrl = categoryData.imageUrl || categoryData.image || '';
 
-  if (imageFile && storage) {
-    try {
-      imageUrl = await uploadProductImage(`cat-${id}`, imageFile);
-    } catch {
-      // Storage may be disabled on Spark plan; keep imageUrl if provided
-    }
+  if (imageFile) {
+    imageUrl = await uploadOrInlineImage(`cat-${id}`, imageFile);
   }
 
   const payload = {
@@ -197,7 +232,7 @@ export async function saveProductInFirestore(productData, imageFile = null) {
   let imageUrl = productData.imageUrl || productData.image || '';
 
   if (imageFile) {
-    imageUrl = await uploadProductImage(id, imageFile);
+    imageUrl = await uploadOrInlineImage(id, imageFile);
   }
 
   const basePrice = Number(productData.price || 0);
