@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /admin/login
+Disallow: /auth
+Disallow: /account
+Disallow: /cart
+Disallow: /checkout
+
+Sitemap: https://art-swaraj-flowers.vercel.app/sitemap.xml
