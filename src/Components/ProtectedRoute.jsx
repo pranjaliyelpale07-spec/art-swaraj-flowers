@@ -76,7 +76,7 @@ export function AdminProtectedRoute({ children, requiredBranch = null }) {
   if (requiredBranch && (!assignedBranch || assignedBranch === 'all') && adminBranch !== requiredBranch) {
     return (
       <Navigate
-        to={adminBranch === 'goa' ? '/admin/goa' : '/admin/sangli'}
+        to={requiredBranch === 'goa' ? '/admin/goa/login' : '/admin/sangli/login'}
         replace
       />
     );

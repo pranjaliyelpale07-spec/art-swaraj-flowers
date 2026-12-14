@@ -301,17 +301,27 @@ export default function Home() {
       {/* Newsletter Subscription */}
       <NewsletterSection />
 
-      {/* Subtle Bottom Admin Access Icon */}
-      <div className="mx-auto max-w-7xl px-4 pb-8 sm:px-6 lg:px-8 flex justify-end">
+      {/* Subtle Bottom Admin Access Icons (Sangli & Goa Dashboards) */}
+      <div className="mx-auto max-w-7xl px-4 pb-8 sm:px-6 lg:px-8 flex flex-wrap justify-end gap-2">
         <Link
-          to="/admin/login"
-          aria-label="Admin Portal Login"
-          title="Administrator Login"
+          to="/admin/sangli/login"
+          aria-label="Sangli Admin Dashboard Login"
+          title="Sangli Admin Dashboard Login"
           className="inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF]/80 bg-[#FFF9F2] px-3.5 py-1.5 text-[11px] font-medium text-[#6E5B5B] hover:border-[#D96C91] hover:text-[#D96C91] transition-colors"
         >
           <ShieldCheck className="h-3.5 w-3.5 text-[#D96C91]" />
           <Lock className="h-3 w-3" />
-          <span>Admin</span>
+          <span>Sangli Admin</span>
+        </Link>
+        <Link
+          to="/admin/goa/login"
+          aria-label="Goa Admin Dashboard Login"
+          title="Goa Admin Dashboard Login"
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF]/80 bg-[#FFF9F2] px-3.5 py-1.5 text-[11px] font-medium text-[#6E5B5B] hover:border-[#D96C91] hover:text-[#D96C91] transition-colors"
+        >
+          <ShieldCheck className="h-3.5 w-3.5 text-[#D96C91]" />
+          <Lock className="h-3 w-3" />
+          <span>Goa Admin</span>
         </Link>
       </div>
     </motion.div>

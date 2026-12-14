@@ -1812,16 +1812,16 @@ export default function AdminDashboard({ branchOverride = null }) {
                     </span>
                     <div>
                       <h3 className="font-display text-2xl font-semibold text-[#352A2A]">
-                        Sangli &amp; Goa Dashboard Login Credentials
+                        {branchLabel} Dashboard Login Credentials
                       </h3>
                       <p className="text-xs text-[#6E5B5B]">
-                        Set or change separate usernames &amp; passwords for Sangli Dashboard and Goa Dashboard. Both accounts are saved directly in Firebase Authentication.
+                        Set or change the dedicated username &amp; password for {branchLabel} Dashboard. Saved directly in Firebase Authentication.
                       </p>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                    {['sangli', 'goa'].map((targetBranchKey) => {
+                  <div className="max-w-md">
+                    {[activeBranch].map((targetBranchKey) => {
                       const label = targetBranchKey === 'goa' ? 'Goa Dashboard' : 'Sangli Dashboard';
                       const savedAdm = branchAdmins.find((a) => a.branch === targetBranchKey);
                       const isSavingThis = savingCredBranch === targetBranchKey;

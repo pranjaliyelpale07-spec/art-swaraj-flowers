@@ -15,13 +15,18 @@ import { useToast } from '../Context/ToastContext';
 import { usePageTitle } from '../Components/PageMeta';
 
 export default function AdminLogin({ initialBranch = null }) {
-  usePageTitle('Admin Portal Login', 'Authorized administrator login for ART SWARAJ FLOWERS.');
-  const { adminUser, adminBranch, isAdmin, loginAdmin, isFirebaseConfigured } = useAuth();
+  const { adminUser, adminProfile, adminBranch, isAdmin, loginAdmin, isFirebaseConfigured } =
+    useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   const [selectedBranch, setSelectedBranch] = useState(
     initialBranch === 'goa' ? 'goa' : 'sangli'
+  );
+  const branchTitle = selectedBranch === 'goa' ? 'Goa' : 'Sangli';
+  usePageTitle(
+    `${branchTitle} Admin Login`,
+    `Authorized ${branchTitle} administrator login for ART SWARAJ FLOWERS.`
   );
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -36,10 +41,16 @@ export default function AdminLogin({ initialBranch = null }) {
   }, [initialBranch]);
 
   useEffect(() => {
-    if (adminUser && isAdmin) {
-      navigate(adminBranch === 'goa' ? '/admin/goa' : '/admin/sangli', { replace: true });
+    if (!adminUser || !isAdmin) return;
+    if (initialBranch) {
+      const assigned = adminProfile?.branch;
+      if (assigned === initialBranch || ((!assigned || assigned === 'all') && adminBranch === initialBranch)) {
+        navigate(initialBranch === 'goa' ? '/admin/goa' : '/admin/sangli', { replace: true });
+      }
+      return;
     }
-  }, [adminUser, adminBranch, isAdmin, navigate]);
+    navigate(adminBranch === 'goa' ? '/admin/goa' : '/admin/sangli', { replace: true });
+  }, [adminUser, adminProfile, adminBranch, initialBranch, isAdmin, navigate]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -84,10 +95,10 @@ export default function AdminLogin({ initialBranch = null }) {
               <ShieldCheck className="h-6 w-6" />
             </div>
             <h1 className="mt-4 font-display text-3xl font-semibold tracking-wide text-white">
-              Admin Atelier Portal
+              {initialBranch ? `${branchTitle} Admin Portal` : 'Admin Atelier Portal'}
             </h1>
             <p className="mt-1.5 text-xs text-[#F8DDE5]/85">
-              Authorized ART SWARAJ FLOWERS administrators only
+              Authorized ART SWARAJ FLOWERS {initialBranch ? `${branchTitle} branch` : ''} administrators only
             </p>
           </div>
 
@@ -114,41 +125,43 @@ export default function AdminLogin({ initialBranch = null }) {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <span className="block text-xs font-semibold text-[#352A2A]">
-                  Select Branch Dashboard
-                </span>
-                <div className="mt-1.5 grid grid-cols-2 rounded-full border border-[#F0D6DF] bg-[#FFF9F2] p-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedBranch('sangli');
-                      setError('');
-                    }}
-                    className={`rounded-full py-2 text-xs font-semibold transition-all cursor-pointer ${
-                      selectedBranch === 'sangli'
-                        ? 'bg-[#D96C91] text-white shadow-sm'
-                        : 'text-[#6E5B5B] hover:text-[#352A2A]'
-                    }`}
-                  >
-                    Sangli Dashboard
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedBranch('goa');
-                      setError('');
-                    }}
-                    className={`rounded-full py-2 text-xs font-semibold transition-all cursor-pointer ${
-                      selectedBranch === 'goa'
-                        ? 'bg-[#D96C91] text-white shadow-sm'
-                        : 'text-[#6E5B5B] hover:text-[#352A2A]'
-                    }`}
-                  >
-                    Goa Dashboard
-                  </button>
+              {!initialBranch && (
+                <div>
+                  <span className="block text-xs font-semibold text-[#352A2A]">
+                    Select Branch Dashboard
+                  </span>
+                  <div className="mt-1.5 grid grid-cols-2 rounded-full border border-[#F0D6DF] bg-[#FFF9F2] p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBranch('sangli');
+                        setError('');
+                      }}
+                      className={`rounded-full py-2 text-xs font-semibold transition-all cursor-pointer ${
+                        selectedBranch === 'sangli'
+                          ? 'bg-[#D96C91] text-white shadow-sm'
+                          : 'text-[#6E5B5B] hover:text-[#352A2A]'
+                      }`}
+                    >
+                      Sangli Dashboard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBranch('goa');
+                        setError('');
+                      }}
+                      className={`rounded-full py-2 text-xs font-semibold transition-all cursor-pointer ${
+                        selectedBranch === 'goa'
+                          ? 'bg-[#D96C91] text-white shadow-sm'
+                          : 'text-[#6E5B5B] hover:text-[#352A2A]'
+                      }`}
+                    >
+                      Goa Dashboard
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div>
                 <label htmlFor="admin-user" className="block text-xs font-semibold text-[#352A2A]">
