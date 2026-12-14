@@ -59,6 +59,15 @@ export function AdminProtectedRoute({ children, requiredBranch = null }) {
   }
 
   const assignedBranch = adminProfile?.branch;
+  if (!requiredBranch && (assignedBranch === 'sangli' || assignedBranch === 'goa')) {
+    return (
+      <Navigate
+        to={assignedBranch === 'goa' ? '/admin/goa' : '/admin/sangli'}
+        replace
+      />
+    );
+  }
+
   if (
     requiredBranch &&
     assignedBranch &&

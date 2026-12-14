@@ -20,12 +20,10 @@ export default function AdminLogin({ initialBranch = null }) {
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  const [selectedBranch, setSelectedBranch] = useState(
-    initialBranch === 'goa' ? 'goa' : 'sangli'
-  );
-  const branchTitle = selectedBranch === 'goa' ? 'Goa' : 'Sangli';
+  const branchTitle =
+    initialBranch === 'goa' ? 'Goa' : initialBranch === 'sangli' ? 'Sangli' : 'Admin';
   usePageTitle(
-    `${branchTitle} Admin Login`,
+    initialBranch ? `${branchTitle} Admin Login` : 'Admin Portal Login',
     `Authorized ${branchTitle} administrator login for ART SWARAJ FLOWERS.`
   );
   const [username, setUsername] = useState('');
@@ -35,21 +33,20 @@ export default function AdminLogin({ initialBranch = null }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (initialBranch === 'goa' || initialBranch === 'sangli') {
-      setSelectedBranch(initialBranch);
-    }
-  }, [initialBranch]);
-
-  useEffect(() => {
     if (!adminUser || !isAdmin) return;
     if (initialBranch) {
-      const assigned = adminProfile?.branch;
-      if (assigned === initialBranch || ((!assigned || assigned === 'all') && adminBranch === initialBranch)) {
+      if (adminProfile?.branch === initialBranch) {
         navigate(initialBranch === 'goa' ? '/admin/goa' : '/admin/sangli', { replace: true });
       }
       return;
     }
-    navigate(adminBranch === 'goa' ? '/admin/goa' : '/admin/sangli', { replace: true });
+    if (adminProfile?.branch === 'goa') {
+      navigate('/admin/goa', { replace: true });
+    } else if (adminProfile?.branch === 'sangli') {
+      navigate('/admin/sangli', { replace: true });
+    } else if (adminBranch === 'all' || !adminProfile?.branch) {
+      navigate('/admin', { replace: true });
+    }
   }, [adminUser, adminProfile, adminBranch, initialBranch, isAdmin, navigate]);
 
   const handleSubmit = async (e) => {
@@ -62,10 +59,20 @@ export default function AdminLogin({ initialBranch = null }) {
 
     setLoading(true);
     try {
-      const res = await loginAdmin(username, password, selectedBranch);
-      const targetBranch = res?.branch || selectedBranch;
-      showToast(`${targetBranch === 'goa' ? 'Goa' : 'Sangli'} Administrator access verified.`);
-      navigate(targetBranch === 'goa' ? '/admin/goa' : '/admin/sangli', { replace: true });
+      const res = await loginAdmin(username, password, initialBranch || null);
+      const targetBranch = res?.branch || initialBranch || 'all';
+      showToast(
+        targetBranch === 'all'
+          ? 'Administrator access verified.'
+          : `${targetBranch === 'goa' ? 'Goa' : 'Sangli'} Administrator access verified.`
+      );
+      if (targetBranch === 'goa') {
+        navigate('/admin/goa', { replace: true });
+      } else if (targetBranch === 'sangli') {
+        navigate('/admin/sangli', { replace: true });
+      } else {
+        navigate('/admin', { replace: true });
+      }
     } catch (err) {
       setError(err.message || 'Administrator authentication failed.');
     } finally {
@@ -125,47 +132,11 @@ export default function AdminLogin({ initialBranch = null }) {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              {!initialBranch && (
-                <div>
-                  <span className="block text-xs font-semibold text-[#352A2A]">
-                    Select Branch Dashboard
-                  </span>
-                  <div className="mt-1.5 grid grid-cols-2 rounded-full border border-[#F0D6DF] bg-[#FFF9F2] p-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedBranch('sangli');
-                        setError('');
-                      }}
-                      className={`rounded-full py-2 text-xs font-semibold transition-all cursor-pointer ${
-                        selectedBranch === 'sangli'
-                          ? 'bg-[#D96C91] text-white shadow-sm'
-                          : 'text-[#6E5B5B] hover:text-[#352A2A]'
-                      }`}
-                    >
-                      Sangli Dashboard
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedBranch('goa');
-                        setError('');
-                      }}
-                      className={`rounded-full py-2 text-xs font-semibold transition-all cursor-pointer ${
-                        selectedBranch === 'goa'
-                          ? 'bg-[#D96C91] text-white shadow-sm'
-                          : 'text-[#6E5B5B] hover:text-[#352A2A]'
-                      }`}
-                    >
-                      Goa Dashboard
-                    </button>
-                  </div>
-                </div>
-              )}
-
               <div>
                 <label htmlFor="admin-user" className="block text-xs font-semibold text-[#352A2A]">
-                  {selectedBranch === 'goa' ? 'Goa Admin Username or Email' : 'Sangli Admin Username or Email'}
+                  {initialBranch
+                    ? `${branchTitle} Admin Username or Email`
+                    : 'Admin Email / Username'}
                 </label>
                 <div className="relative mt-1.5">
                   <UserCheck className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E5B5B]" />
@@ -177,9 +148,11 @@ export default function AdminLogin({ initialBranch = null }) {
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder={
-                      selectedBranch === 'goa'
-                        ? 'goa_admin or admin@yourdomain.com'
-                        : 'sangli_admin or admin@yourdomain.com'
+                      initialBranch === 'goa'
+                        ? 'goa_admin'
+                        : initialBranch === 'sangli'
+                          ? 'sangli_admin'
+                          : 'admin@yourdomain.com'
                     }
                     className="w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 py-3 pl-10 pr-4 text-sm text-[#352A2A] focus:border-[#D96C91] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F8DDE5]"
                   />
@@ -222,7 +195,9 @@ export default function AdminLogin({ initialBranch = null }) {
                 <span>
                   {loading
                     ? 'Verifying Admin Role...'
-                    : `Sign In to ${selectedBranch === 'goa' ? 'Goa' : 'Sangli'} Dashboard`}
+                    : initialBranch
+                      ? `Sign In to ${branchTitle} Dashboard`
+                      : 'Sign In to Dashboard'}
                 </span>
               </button>
             </form>

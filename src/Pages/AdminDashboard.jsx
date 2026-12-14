@@ -108,13 +108,15 @@ export default function AdminDashboard({ branchOverride = null }) {
   const activeBranch =
     branchOverride === 'goa' || branchOverride === 'sangli'
       ? branchOverride
-      : adminBranch === 'goa'
-        ? 'goa'
-        : 'sangli';
-  const branchLabel = activeBranch === 'goa' ? 'Goa' : 'Sangli';
+      : adminProfile?.branch === 'goa' || adminProfile?.branch === 'sangli'
+        ? adminProfile.branch
+        : 'all';
+  const isMasterView = activeBranch === 'all';
+  const branchLabel =
+    activeBranch === 'goa' ? 'Goa' : activeBranch === 'sangli' ? 'Sangli' : 'Main';
 
   usePageTitle(
-    `${branchLabel} Admin Dashboard`,
+    isMasterView ? 'Admin Dashboard' : `${branchLabel} Admin Dashboard`,
     `ART SWARAJ FLOWERS ${branchLabel} administration, orders, inquiries, and branch settings.`
   );
   const { refreshStore } = useStore();
@@ -284,23 +286,32 @@ export default function AdminDashboard({ branchOverride = null }) {
   }, []);
 
   const branchOrders = useMemo(
-    () => orders.filter((o) => getOrderBranch(o) === activeBranch),
-    [orders, activeBranch, getOrderBranch]
+    () => (isMasterView ? orders : orders.filter((o) => getOrderBranch(o) === activeBranch)),
+    [orders, isMasterView, activeBranch, getOrderBranch]
   );
 
   const branchInquiries = useMemo(
-    () => inquiries.filter((inq) => getInquiryBranch(inq) === activeBranch),
-    [inquiries, activeBranch, getInquiryBranch]
+    () =>
+      isMasterView
+        ? inquiries
+        : inquiries.filter((inq) => getInquiryBranch(inq) === activeBranch),
+    [inquiries, isMasterView, activeBranch, getInquiryBranch]
   );
 
   const branchCategories = useMemo(
-    () => categories.filter((c) => !c.branch || c.branch === 'all' || c.branch === activeBranch),
-    [categories, activeBranch]
+    () =>
+      isMasterView
+        ? categories
+        : categories.filter((c) => !c.branch || c.branch === 'all' || c.branch === activeBranch),
+    [categories, isMasterView, activeBranch]
   );
 
   const branchProducts = useMemo(
-    () => products.filter((p) => !p.branch || p.branch === 'all' || p.branch === activeBranch),
-    [products, activeBranch]
+    () =>
+      isMasterView
+        ? products
+        : products.filter((p) => !p.branch || p.branch === 'all' || p.branch === activeBranch),
+    [products, isMasterView, activeBranch]
   );
 
   const metrics = useMemo(() => {
@@ -342,8 +353,8 @@ export default function AdminDashboard({ branchOverride = null }) {
           totalSpend,
         };
       })
-      .filter((c) => c.totalOrders > 0 || c.branch === activeBranch);
-  }, [users, branchOrders, activeBranch]);
+      .filter((c) => isMasterView || c.totalOrders > 0 || c.branch === activeBranch);
+  }, [users, branchOrders, isMasterView, activeBranch]);
 
   const filteredAdminProducts = useMemo(() => {
     if (adminCategoryFilter === 'All') return branchProducts;
@@ -628,10 +639,29 @@ export default function AdminDashboard({ branchOverride = null }) {
         showToast('Enter your Sangli boutique address.', 'error');
         return;
       }
-    } else {
+    } else if (activeBranch === 'goa') {
       const lat = Number(settingsForm.shopLatitude);
       const lng = Number(settingsForm.shopLongitude);
       if (!settingsForm.shopAddress.trim() || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+        showToast(
+          'Enter Goa shop address, latitude, and longitude to enable 20 KM delivery check for Goa.',
+          'error'
+        );
+        return;
+      }
+    } else {
+      const hasGoaCoords =
+        settingsForm.shopLatitude !== '' || settingsForm.shopLongitude !== '';
+      const lat = Number(settingsForm.shopLatitude);
+      const lng = Number(settingsForm.shopLongitude);
+      if (!settingsForm.sangliAddress.trim() && !settingsForm.shopAddress.trim()) {
+        showToast('Enter at least one boutique address (Sangli or Goa).', 'error');
+        return;
+      }
+      if (
+        (settingsForm.shopAddress.trim() || hasGoaCoords) &&
+        (!settingsForm.shopAddress.trim() || !Number.isFinite(lat) || !Number.isFinite(lng))
+      ) {
         showToast(
           'Enter Goa shop address, latitude, and longitude to enable 20 KM delivery check for Goa.',
           'error'
@@ -689,7 +719,13 @@ export default function AdminDashboard({ branchOverride = null }) {
 
   const handleAdminLogout = async () => {
     await logoutAdmin();
-    navigate(activeBranch === 'goa' ? '/admin/goa/login' : '/admin/sangli/login');
+    navigate(
+      activeBranch === 'goa'
+        ? '/admin/goa/login'
+        : activeBranch === 'sangli'
+          ? '/admin/sangli/login'
+          : '/admin/login'
+    );
   };
 
   const kpiCards = [
@@ -1639,15 +1675,19 @@ export default function AdminDashboard({ branchOverride = null }) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                        {branchLabel} Shop Location Settings
+                        {isMasterView
+                          ? 'Sangli & Goa Shop Locations'
+                          : `${branchLabel} Shop Location Settings`}
                       </h2>
                       <p className="text-xs text-[#6E5B5B]">
                         {activeBranch === 'sangli'
                           ? 'Configure your Sangli boutique address. Sangli orders proceed directly without radius checks.'
-                          : 'Configure your Goa boutique address and 20 KM delivery radius coordinates.'}
+                          : activeBranch === 'goa'
+                            ? 'Configure your Goa boutique address and 20 KM delivery radius coordinates.'
+                            : 'Configure both Sangli and Goa boutique addresses & Goa 20 KM delivery coordinates.'}
                       </p>
                     </div>
-                    {activeBranch === 'goa' && (
+                    {(activeBranch === 'goa' || isMasterView) && (
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
@@ -1681,14 +1721,14 @@ export default function AdminDashboard({ branchOverride = null }) {
                     />
                   </div>
 
-                  {activeBranch === 'sangli' ? (
+                  {(activeBranch === 'sangli' || isMasterView) && (
                     <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/40 p-4 space-y-2">
                       <label className="block text-xs font-semibold text-[#352A2A]">
-                        Sangli Boutique Address *
+                        Sangli Boutique Address {activeBranch === 'sangli' ? '*' : ''}
                       </label>
                       <textarea
                         rows={2}
-                        required
+                        required={activeBranch === 'sangli'}
                         value={settingsForm.sangliAddress}
                         onChange={(e) =>
                           setSettingsForm({ ...settingsForm, sangliAddress: e.target.value })
@@ -1700,15 +1740,17 @@ export default function AdminDashboard({ branchOverride = null }) {
                         Customers selecting Sangli at checkout can place orders directly without GPS/radius checks.
                       </p>
                     </div>
-                  ) : (
+                  )}
+
+                  {(activeBranch === 'goa' || isMasterView) && (
                     <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/40 p-4 space-y-4">
                       <div>
                         <label className="block text-xs font-semibold text-[#352A2A]">
-                          Goa Boutique Address (20 KM Delivery Zone) *
+                          Goa Boutique Address (20 KM Delivery Zone) {activeBranch === 'goa' ? '*' : ''}
                         </label>
                         <textarea
                           rows={2}
-                          required
+                          required={activeBranch === 'goa'}
                           value={settingsForm.shopAddress}
                           onChange={(e) =>
                             setSettingsForm({ ...settingsForm, shopAddress: e.target.value })
@@ -1743,12 +1785,12 @@ export default function AdminDashboard({ branchOverride = null }) {
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                         <div>
                           <label className="block text-xs font-semibold text-[#352A2A]">
-                            Goa Latitude *
+                            Goa Latitude {activeBranch === 'goa' ? '*' : ''}
                           </label>
                           <input
                             type="number"
                             step="any"
-                            required
+                            required={activeBranch === 'goa'}
                             value={settingsForm.shopLatitude}
                             onChange={(e) =>
                               setSettingsForm({ ...settingsForm, shopLatitude: e.target.value })
@@ -1759,12 +1801,12 @@ export default function AdminDashboard({ branchOverride = null }) {
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-[#352A2A]">
-                            Goa Longitude *
+                            Goa Longitude {activeBranch === 'goa' ? '*' : ''}
                           </label>
                           <input
                             type="number"
                             step="any"
-                            required
+                            required={activeBranch === 'goa'}
                             value={settingsForm.shopLongitude}
                             onChange={(e) =>
                               setSettingsForm({ ...settingsForm, shopLongitude: e.target.value })
@@ -1812,16 +1854,24 @@ export default function AdminDashboard({ branchOverride = null }) {
                     </span>
                     <div>
                       <h3 className="font-display text-2xl font-semibold text-[#352A2A]">
-                        {branchLabel} Dashboard Login Credentials
+                        {isMasterView
+                          ? 'Sangli & Goa Dashboard Login Credentials'
+                          : `${branchLabel} Dashboard Login Credentials`}
                       </h3>
                       <p className="text-xs text-[#6E5B5B]">
-                        Set or change the dedicated username &amp; password for {branchLabel} Dashboard. Saved directly in Firebase Authentication.
+                        {isMasterView
+                          ? 'Set or change separate usernames & passwords for Sangli Dashboard and Goa Dashboard. Both are saved directly in Firebase Authentication.'
+                          : `Set or change the dedicated username & password for ${branchLabel} Dashboard. Saved directly in Firebase Authentication.`}
                       </p>
                     </div>
                   </div>
 
-                  <div className="max-w-md">
-                    {[activeBranch].map((targetBranchKey) => {
+                  <div
+                    className={
+                      isMasterView ? 'grid grid-cols-1 gap-5 md:grid-cols-2' : 'max-w-md'
+                    }
+                  >
+                    {(isMasterView ? ['sangli', 'goa'] : [activeBranch]).map((targetBranchKey) => {
                       const label = targetBranchKey === 'goa' ? 'Goa Dashboard' : 'Sangli Dashboard';
                       const savedAdm = branchAdmins.find((a) => a.branch === targetBranchKey);
                       const isSavingThis = savingCredBranch === targetBranchKey;

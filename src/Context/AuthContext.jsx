@@ -131,9 +131,9 @@ async function resolveAdminInfo(firebaseUser, targetDb = adminDb || db) {
 function getSavedAdminBranch() {
   try {
     const val = sessionStorage.getItem(ADMIN_BRANCH_STORAGE_KEY);
-    return val === 'goa' || val === 'sangli' ? val : 'sangli';
+    return val === 'goa' || val === 'sangli' || val === 'all' ? val : 'all';
   } catch {
-    return 'sangli';
+    return 'all';
   }
 }
 
@@ -301,13 +301,14 @@ export function AuthProvider({ children }) {
     return cred.user;
   };
 
-  const loginAdmin = async (usernameOrEmail, password, requestedBranch = 'sangli') => {
+  const loginAdmin = async (usernameOrEmail, password, requestedBranch = null) => {
     if (!isFirebaseConfigured || !adminAuth) {
       throw new Error(
         'Firebase Authentication is not configured yet. Configure Firebase Auth and Admin SDK claims first.'
       );
     }
-    const targetBranch = requestedBranch === 'goa' ? 'goa' : 'sangli';
+    const targetBranch =
+      requestedBranch === 'goa' || requestedBranch === 'sangli' ? requestedBranch : 'all';
     const { firebaseEmail } = toAdminFirebaseEmail(usernameOrEmail);
     const cred = await signInWithEmailAndPassword(adminAuth, firebaseEmail, password);
     const { isAdmin: verifiedAdmin, profile: admProfile } = await resolveAdminInfo(
@@ -325,14 +326,19 @@ export function AuthProvider({ children }) {
     }
 
     const assignedBranch = admProfile?.branch;
-    if (assignedBranch && assignedBranch !== 'all' && assignedBranch !== targetBranch) {
+    if (
+      targetBranch !== 'all' &&
+      assignedBranch &&
+      assignedBranch !== 'all' &&
+      assignedBranch !== targetBranch
+    ) {
       await signOut(adminAuth);
       setAdminUser(null);
       setAdminProfile(null);
       setIsAdmin(false);
       const assignedLabel = assignedBranch === 'goa' ? 'Goa' : 'Sangli';
       throw new Error(
-        `This username & password belongs to ${assignedLabel} Dashboard. Please select ${assignedLabel} Dashboard to sign in.`
+        `This username & password belongs to ${assignedLabel} Dashboard. Please open ${assignedLabel} Admin to sign in.`
       );
     }
 
