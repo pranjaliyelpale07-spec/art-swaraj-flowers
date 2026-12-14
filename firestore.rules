@@ -76,26 +76,27 @@ service cloud.firestore {
     }
 
     // Orders: readable by owning customer or admins;
-    // customers can create pending orders only for themselves (never mark Paid);
-    // admins can manage order/delivery status
+    // customers can create pending orders only for themselves; admins can manage/delete or place branch shop orders
     match /orders/{orderId} {
       allow read: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
-      allow create: if isSignedIn()
+      allow create: if isAdmin() || (
+        isSignedIn()
         && request.resource.data.customerId == request.auth.uid
         && request.resource.data.paymentStatus == 'Pending'
         && request.resource.data.orderStatus == 'Pending'
         && request.resource.data.totalAmount is number
         && request.resource.data.totalAmount > 0
         && request.resource.data.items is list
-        && request.resource.data.items.size() > 0;
+        && request.resource.data.items.size() > 0
+      );
       allow update: if isAdmin()
         && request.resource.data.totalAmount == resource.data.totalAmount
         && request.resource.data.customerId == resource.data.customerId
         && (
           request.resource.data.paymentStatus == resource.data.paymentStatus ||
-          request.resource.data.paymentStatus in ['Pending', 'Refunded', 'Failed']
+          request.resource.data.paymentStatus in ['Pending', 'Refunded', 'Failed', 'Paid']
         );
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
     // Shop Visit requests (legacy / optional)

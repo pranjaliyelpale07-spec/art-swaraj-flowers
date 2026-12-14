@@ -44,8 +44,11 @@ import {
 } from '../Data/products';
 import {
   DEFAULT_SHOP_SETTINGS,
+  clearDocsInBatches,
+  createAdminOrderInFirestore,
   deleteCategoryFromFirestore,
   deleteInquiryFromFirestore,
+  deleteOrderFromFirestore,
   deleteProductFromFirestore,
   fetchAdminDashboardData,
   saveCategoryInFirestore,
@@ -56,7 +59,12 @@ import {
   updateInquiryStatus,
   updateOrderStatusSecurely,
 } from '../Firebase/services';
-import { geocodeAddressQuery, parseGoogleMapsCoords } from '../Utils/distance';
+import {
+  calculateHaversineKm,
+  geocodeAddressQuery,
+  isValidCoordinate,
+  parseGoogleMapsCoords,
+} from '../Utils/distance';
 import SalesCharts from '../Components/admin/SalesCharts';
 import { usePageTitle } from '../Components/PageMeta';
 
@@ -137,6 +145,28 @@ export default function AdminDashboard({ branchOverride = null }) {
   const [branchAdmins, setBranchAdmins] = useState([]);
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [adminCategoryFilter, setAdminCategoryFilter] = useState('All');
+
+  // Create Branch Order Modal + Clear Controls
+  const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const [orderSaving, setOrderSaving] = useState(false);
+  const [clearingOrders, setClearingOrders] = useState(false);
+  const [clearingInquiries, setClearingInquiries] = useState(false);
+  const [orderDistanceInfo, setOrderDistanceInfo] = useState(null);
+  const [checkingOrderDist, setCheckingOrderDist] = useState(false);
+  const [orderForm, setOrderForm] = useState({
+    customerName: '',
+    customerPhone: '',
+    customerEmail: '',
+    city: 'Sangli',
+    address: '',
+    pincode: '',
+    isPickup: false,
+    productId: '',
+    quantity: 1,
+    giftNote: '',
+    paymentStatus: 'Pending',
+    orderStatus: 'Pending',
+  });
 
   // Branch Admin Credentials Form (Firebase Auth)
   const [credForms, setCredForms] = useState({
@@ -573,6 +603,195 @@ export default function AdminDashboard({ branchOverride = null }) {
       await loadDashboard();
     } catch (err) {
       showToast(err.message || 'Failed to delete inquiry.', 'error');
+    }
+  };
+
+  const handleClearBranchInquiries = async () => {
+    if (branchInquiries.length === 0) return;
+    const scopeText = isMasterView ? 'ALL' : branchLabel;
+    if (
+      !window.confirm(
+        `Remove all ${branchInquiries.length} ${scopeText} inquiries from Firebase? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setClearingInquiries(true);
+    try {
+      await clearDocsInBatches(
+        'inquiries',
+        branchInquiries.map((inq) => inq.id)
+      );
+      showToast(`Removed all ${scopeText} inquiries.`);
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message || 'Could not clear inquiries. Check Firestore rules.', 'error');
+    } finally {
+      setClearingInquiries(false);
+    }
+  };
+
+  const handleDeleteOrder = async (orderId) => {
+    if (!window.confirm(`Delete order #${orderId.slice(0, 8)}?`)) return;
+    try {
+      await deleteOrderFromFirestore(orderId);
+      showToast('Order removed.');
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message || 'Could not delete order. Publish updated Firestore rules.', 'error');
+    }
+  };
+
+  const handleClearBranchOrders = async () => {
+    if (branchOrders.length === 0) return;
+    const scopeText = isMasterView ? 'ALL' : branchLabel;
+    if (
+      !window.confirm(
+        `Remove all ${branchOrders.length} previous ${scopeText} orders from Firebase? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setClearingOrders(true);
+    try {
+      await clearDocsInBatches(
+        'orders',
+        branchOrders.map((o) => o.id)
+      );
+      showToast(`All ${scopeText} orders removed cleanly!`);
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message || 'Could not clear orders. Publish updated Firestore rules.', 'error');
+    } finally {
+      setClearingOrders(false);
+    }
+  };
+
+  const openCreateOrderModal = () => {
+    const defaultCity = activeBranch === 'goa' ? 'Goa' : 'Sangli';
+    const firstProd = branchProducts[0] || STATIC_PRODUCTS[0];
+    setOrderDistanceInfo(null);
+    setOrderForm({
+      customerName: '',
+      customerPhone: '',
+      customerEmail: '',
+      city: defaultCity,
+      address: '',
+      pincode: '',
+      isPickup: false,
+      productId: firstProd?.id || '',
+      quantity: 1,
+      giftNote: '',
+      paymentStatus: 'Pending',
+      orderStatus: 'Pending',
+    });
+    setOrderModalOpen(true);
+  };
+
+  const handleCheckGoaOrderDistance = async () => {
+    if (!orderForm.address.trim() && !orderForm.pincode.trim()) {
+      showToast('Enter Goa delivery address or pincode first.', 'error');
+      return null;
+    }
+    const shopLat = Number(settingsForm.shopLatitude || DEFAULT_SHOP_SETTINGS.shopLatitude);
+    const shopLng = Number(settingsForm.shopLongitude || DEFAULT_SHOP_SETTINGS.shopLongitude);
+    const maxKm = Number(settingsForm.deliveryRadiusKm || DEFAULT_SHOP_SETTINGS.deliveryRadiusKm);
+    if (!isValidCoordinate(shopLat, shopLng)) {
+      showToast('Goa shop coordinates are not configured.', 'error');
+      return null;
+    }
+
+    setCheckingOrderDist(true);
+    try {
+      const q = [orderForm.address, 'Goa', orderForm.pincode, 'India'].filter(Boolean).join(', ');
+      const found = await geocodeAddressQuery(q);
+      if (!found) {
+        showToast('Could not detect Goa address coordinates. Try adding area/pincode.', 'info');
+        return null;
+      }
+      const km = calculateHaversineKm(shopLat, shopLng, found.lat, found.lng);
+      const info = { distanceKm: km, withinRadius: km <= maxKm, label: found.label };
+      setOrderDistanceInfo(info);
+      showToast(
+        info.withinRadius
+          ? `Goa delivery available (${km} KM from Goa shop).`
+          : `Outside ${maxKm} KM Goa radius (${km} KM away) — switch to Shop Pickup or verify address.`,
+        info.withinRadius ? 'success' : 'error'
+      );
+      return info;
+    } finally {
+      setCheckingOrderDist(false);
+    }
+  };
+
+  const handleCreateDashboardOrder = async (e) => {
+    e.preventDefault();
+    const targetCity =
+      activeBranch === 'sangli'
+        ? 'Sangli'
+        : activeBranch === 'goa'
+          ? 'Goa'
+          : orderForm.city || 'Sangli';
+
+    if (!orderForm.customerName.trim() || !orderForm.customerPhone.trim()) {
+      showToast('Customer name and phone number are required.', 'error');
+      return;
+    }
+    if (!orderForm.isPickup && !orderForm.address.trim()) {
+      showToast(`Enter ${targetCity} delivery address (or select Shop Pickup).`, 'error');
+      return;
+    }
+
+    const catalog = branchProducts.length ? branchProducts : STATIC_PRODUCTS;
+    const chosenProd = catalog.find((p) => p.id === orderForm.productId) || catalog[0];
+    if (!chosenProd) {
+      showToast('Select a flower product first.', 'error');
+      return;
+    }
+
+    let distanceKm = 0;
+    if (targetCity === 'Goa' && !orderForm.isPickup && orderDistanceInfo?.distanceKm) {
+      distanceKm = orderDistanceInfo.distanceKm;
+      if (!orderDistanceInfo.withinRadius) {
+        showToast('Customer address is outside 20 KM Goa delivery radius. Use Shop Pickup instead.', 'error');
+        return;
+      }
+    }
+
+    setOrderSaving(true);
+    try {
+      const created = await createAdminOrderInFirestore({
+        customerName: orderForm.customerName.trim(),
+        customerPhone: orderForm.customerPhone.trim(),
+        customerEmail: orderForm.customerEmail.trim(),
+        city: targetCity,
+        isPickup: orderForm.isPickup,
+        deliveryAddress: orderForm.isPickup
+          ? `${targetCity} Boutique Pickup${orderForm.address ? ` (${orderForm.address.trim()})` : ''}`
+          : `${orderForm.address.trim()}, ${targetCity}${orderForm.pincode ? ` - ${orderForm.pincode.trim()}` : ''}`,
+        deliverySlot: orderForm.isPickup ? 'In-Shop Pickup' : 'Same-Day Express',
+        distanceKm,
+        paymentStatus: orderForm.paymentStatus,
+        orderStatus: orderForm.orderStatus,
+        items: [
+          {
+            productId: chosenProd.id,
+            name: chosenProd.name,
+            category: chosenProd.category,
+            imageUrl: chosenProd.imageUrl || chosenProd.image || '',
+            unitPrice: Number(chosenProd.discountPrice || chosenProd.price || 0),
+            quantity: Math.max(1, Number(orderForm.quantity || 1)),
+            giftNote: orderForm.giftNote.trim(),
+          },
+        ],
+      });
+      showToast(`${targetCity} order #${created.orderId.slice(0, 8)} placed successfully!`);
+      setOrderModalOpen(false);
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message || 'Could not place order. Check Firestore rules.', 'error');
+    } finally {
+      setOrderSaving(false);
     }
   };
 
@@ -1396,9 +1615,36 @@ export default function AdminDashboard({ branchOverride = null }) {
             {/* ORDERS MANAGEMENT */}
             {activeTab === 'orders' && (
               <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
-                <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                  {branchLabel} Orders ({branchOrders.length})
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                    {isMasterView ? 'All Orders' : `${branchLabel} Orders`} ({branchOrders.length})
+                  </h2>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={openCreateOrderModal}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#D96C91] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#B84D72] cursor-pointer"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>{isMasterView ? 'New Order' : `New ${branchLabel} Order`}</span>
+                    </button>
+                    {branchOrders.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={clearingOrders}
+                        onClick={handleClearBranchOrders}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-600 hover:bg-red-100 disabled:opacity-60 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>
+                          {clearingOrders
+                            ? 'Clearing...'
+                            : `Clear All ${isMasterView ? '' : branchLabel + ' '}Orders`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
                 {branchOrders.length === 0 ? (
                   <p className="mt-4 text-sm text-[#6E5B5B]">
                     No {branchLabel} orders recorded in Firestore yet.
@@ -1465,14 +1711,24 @@ export default function AdminDashboard({ branchOverride = null }) {
                                 </select>
                               </td>
                               <td className="py-3.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedOrder(order)}
-                                  className="inline-flex items-center gap-1 rounded-full bg-[#F8DDE5] px-3 py-1.5 text-xs font-semibold text-[#352A2A] cursor-pointer"
-                                >
-                                  <Eye className="h-3.5 w-3.5" />
-                                  View
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedOrder(order)}
+                                    className="inline-flex items-center gap-1 rounded-full bg-[#F8DDE5] px-3 py-1.5 text-xs font-semibold text-[#352A2A] cursor-pointer"
+                                  >
+                                    <Eye className="h-3.5 w-3.5" />
+                                    View
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteOrder(order.id)}
+                                    className="rounded-full border border-red-200 p-1.5 text-red-500 hover:bg-red-50 cursor-pointer"
+                                    title="Delete Order"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1589,9 +1845,25 @@ export default function AdminDashboard({ branchOverride = null }) {
             {/* CUSTOMER INQUIRIES MANAGEMENT */}
             {activeTab === 'inquiries' && (
               <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
-                <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                  {branchLabel} Customer Inquiries ({branchInquiries.length})
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                    {isMasterView ? 'Customer Inquiries' : `${branchLabel} Customer Inquiries`} (
+                    {branchInquiries.length})
+                  </h2>
+                  {branchInquiries.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={clearingInquiries}
+                      onClick={handleClearBranchInquiries}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-600 hover:bg-red-100 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>
+                        {clearingInquiries ? 'Clearing...' : 'Clear All Inquiries'}
+                      </span>
+                    </button>
+                  )}
+                </div>
                 {branchInquiries.length === 0 ? (
                   <p className="mt-4 text-sm text-[#6E5B5B]">
                     No {branchLabel} customer inquiries submitted yet.
@@ -2347,6 +2619,238 @@ export default function AdminDashboard({ branchOverride = null }) {
                   className="rounded-full bg-[#D96C91] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
                 >
                   {productSaving ? 'Saving...' : 'Save Flower'}
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Create Branch Order Modal */}
+      <AnimatePresence>
+        {orderModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#352A2A]/50 p-4 backdrop-blur-xs"
+          >
+            <motion.form
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+              onSubmit={handleCreateDashboardOrder}
+              className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[2rem] border border-[#F0D6DF] bg-white p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-[#F0D6DF] pb-3">
+                <h3 className="font-display text-2xl font-semibold text-[#352A2A]">
+                  {isMasterView ? 'Place New Order' : `New ${branchLabel} Order`}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setOrderModalOpen(false)}
+                  className="rounded-full p-1 text-[#6E5B5B]"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">
+                    Customer Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={orderForm.customerName}
+                    onChange={(e) => setOrderForm({ ...orderForm, customerName: e.target.value })}
+                    placeholder="Customer full name"
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Phone *</label>
+                  <input
+                    type="tel"
+                    required
+                    value={orderForm.customerPhone}
+                    onChange={(e) => setOrderForm({ ...orderForm, customerPhone: e.target.value })}
+                    placeholder="10-digit mobile"
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Branch / City</label>
+                  {isMasterView ? (
+                    <select
+                      value={orderForm.city}
+                      onChange={(e) => {
+                        setOrderForm({ ...orderForm, city: e.target.value });
+                        setOrderDistanceInfo(null);
+                      }}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm font-medium"
+                    >
+                      <option value="Sangli">Sangli</option>
+                      <option value="Goa">Goa</option>
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      readOnly
+                      value={branchLabel}
+                      className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] px-3.5 py-2.5 text-sm font-semibold text-[#D96C91]"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Order Type</label>
+                  <select
+                    value={orderForm.isPickup ? 'pickup' : 'delivery'}
+                    onChange={(e) => {
+                      setOrderForm({ ...orderForm, isPickup: e.target.value === 'pickup' });
+                      setOrderDistanceInfo(null);
+                    }}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                  >
+                    <option value="delivery">Home Delivery</option>
+                    <option value="pickup">In-Shop Pickup / Walk-in</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#352A2A]">Flower *</label>
+                  <select
+                    value={orderForm.productId}
+                    onChange={(e) => setOrderForm({ ...orderForm, productId: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                  >
+                    {(branchProducts.length ? branchProducts : STATIC_PRODUCTS).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({formatINR(p.discountPrice || p.price)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Quantity *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    required
+                    value={orderForm.quantity}
+                    onChange={(e) => setOrderForm({ ...orderForm, quantity: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              {!orderForm.isPickup && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-[#352A2A]">
+                        {orderForm.city} Delivery Address *
+                      </label>
+                      <input
+                        type="text"
+                        required={!orderForm.isPickup}
+                        value={orderForm.address}
+                        onChange={(e) => {
+                          setOrderForm({ ...orderForm, address: e.target.value });
+                          setOrderDistanceInfo(null);
+                        }}
+                        placeholder={`Street / area in ${orderForm.city}`}
+                        className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#352A2A]">Pincode</label>
+                      <input
+                        type="text"
+                        maxLength={6}
+                        value={orderForm.pincode}
+                        onChange={(e) => {
+                          setOrderForm({ ...orderForm, pincode: e.target.value });
+                          setOrderDistanceInfo(null);
+                        }}
+                        placeholder="6-digit"
+                        className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {orderForm.city === 'Goa' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2] px-3.5 py-2.5">
+                      <span className="text-xs text-[#6E5B5B]">
+                        {orderDistanceInfo
+                          ? orderDistanceInfo.withinRadius
+                            ? `Within 20 KM (${orderDistanceInfo.distanceKm} km)`
+                            : `Outside 20 KM (${orderDistanceInfo.distanceKm} km)`
+                          : 'Optional: verify 20 KM Goa delivery radius'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={checkingOrderDist}
+                        onClick={handleCheckGoaOrderDistance}
+                        className="rounded-full bg-[#352A2A] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#D96C91] cursor-pointer"
+                      >
+                        {checkingOrderDist ? 'Checking...' : 'Check Goa Distance'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Order Status</label>
+                  <select
+                    value={orderForm.orderStatus}
+                    onChange={(e) => setOrderForm({ ...orderForm, orderStatus: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                  >
+                    {ORDER_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#352A2A]">Payment Status</label>
+                  <select
+                    value={orderForm.paymentStatus}
+                    onChange={(e) => setOrderForm({ ...orderForm, paymentStatus: e.target.value })}
+                    className="mt-1 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-3.5 py-2.5 text-sm"
+                  >
+                    <option value="Pending">Pending</option>
+                    <option value="Paid">Paid</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setOrderModalOpen(false)}
+                  className="rounded-full border border-[#F0D6DF] px-5 py-2.5 text-xs font-semibold text-[#6E5B5B]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={orderSaving}
+                  className="rounded-full bg-[#D96C91] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
+                >
+                  {orderSaving ? 'Placing Order...' : `Place ${orderForm.city} Order`}
                 </button>
               </div>
             </motion.form>

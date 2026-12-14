@@ -15,6 +15,7 @@ import {
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { httpsCallable } from 'firebase/functions';
 import {
+  adminAuth,
   adminDb,
   adminFunctions,
   adminStorage,
@@ -494,6 +495,90 @@ export async function updateOrderStatusSecurely(orderId, nextStatus) {
     updatedAt: serverTimestamp(),
   });
   return { success: true, orderId, orderStatus: nextStatus };
+}
+
+export async function createAdminOrderInFirestore(orderPayload) {
+  assertConfigured();
+  const targetDb = adminDb || db;
+  const currentAdmin = adminAuth?.currentUser || auth?.currentUser;
+  if (!currentAdmin) {
+    throw new Error('Administrator sign-in is required to create an order.');
+  }
+
+  let subtotal = 0;
+  const verifiedItems = [];
+  for (const item of orderPayload.items || []) {
+    const qty = Number(item.quantity || 0);
+    if (!item.productId || qty <= 0) continue;
+    const unitPrice = Number(item.unitPrice || 0);
+    subtotal += unitPrice * qty;
+    verifiedItems.push({
+      productId: item.productId,
+      name: String(item.name || 'Floral Arrangement').trim(),
+      category: String(item.category || '').trim(),
+      imageUrl: String(item.imageUrl || '').trim(),
+      unitPrice,
+      quantity: qty,
+      lineTotal: unitPrice * qty,
+      giftNote: String(item.giftNote || '').slice(0, 180),
+    });
+  }
+
+  if (verifiedItems.length === 0 || subtotal <= 0) {
+    throw new Error('Select at least one flower item for the order.');
+  }
+
+  const isPickup = Boolean(orderPayload.isPickup);
+  const deliveryFee = isPickup || subtotal >= 1999 ? 0 : 149;
+  const totalAmount = subtotal + deliveryFee;
+  const city = String(orderPayload.city || 'Sangli').trim();
+  const paymentStatus = orderPayload.paymentStatus || 'Pending';
+  const orderStatus = orderPayload.orderStatus || 'Pending';
+
+  const orderRef = doc(collection(targetDb, 'orders'));
+  const orderDoc = {
+    orderId: orderRef.id,
+    customerId: currentAdmin.uid,
+    customerName: String(orderPayload.customerName || '').trim(),
+    customerPhone: String(orderPayload.customerPhone || '').trim(),
+    customerEmail: String(orderPayload.customerEmail || '').trim(),
+    city,
+    branch: city.toLowerCase(),
+    source: 'dashboard',
+    items: verifiedItems,
+    deliveryAddress: String(orderPayload.deliveryAddress || '').trim(),
+    deliverySlot: String(orderPayload.deliverySlot || 'Walk-in / Same-Day'),
+    distanceKm: typeof orderPayload.distanceKm === 'number' ? orderPayload.distanceKm : 0,
+    subtotal,
+    deliveryFee,
+    totalAmount,
+    amountPaid: paymentStatus === 'Paid' ? totalAmount : 0,
+    remainingAmount: paymentStatus === 'Paid' ? 0 : totalAmount,
+    paymentStatus,
+    orderStatus,
+    createdAt: serverTimestamp(),
+  };
+
+  await setDoc(orderRef, orderDoc);
+  return { orderId: orderRef.id, ...orderDoc };
+}
+
+export async function deleteOrderFromFirestore(orderId) {
+  assertConfigured();
+  await deleteDoc(doc(adminDb || db, 'orders', orderId));
+}
+
+export async function clearDocsInBatches(collectionName, ids = []) {
+  assertConfigured();
+  const targetDb = adminDb || db;
+  const cleanIds = ids.filter(Boolean);
+  for (let i = 0; i < cleanIds.length; i += 400) {
+    const batch = writeBatch(targetDb);
+    cleanIds.slice(i, i + 400).forEach((id) => {
+      batch.delete(doc(targetDb, collectionName, id));
+    });
+    await batch.commit();
+  }
 }
 
 export async function createContactInquiry(inquiryData) {
