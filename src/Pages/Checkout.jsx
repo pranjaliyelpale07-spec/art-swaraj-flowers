@@ -353,6 +353,7 @@ export default function Checkout() {
         email: visitorEmail,
         phone: visitorPhone,
         topic: 'Shop Visit Request (Goa > 20 KM)',
+        branch: 'goa',
         message: `Preferred Visit Date: ${visitDate}\nDistance: ${distanceNote}\nCustomer Address: ${customerAddr || 'Not entered'}\nInterested Flowers: ${itemsSummary}${
           visitNote.trim() ? `\nNote: ${visitNote.trim()}` : ''
         }`,

@@ -158,6 +158,7 @@ export async function saveCategoryInFirestore(categoryData, imageFile = null) {
     imageUrl,
     order: Number(categoryData.order ?? 99),
     isActive: categoryData.isActive !== false,
+    ...(categoryData.branch ? { branch: categoryData.branch } : {}),
     updatedAt: serverTimestamp(),
   };
   if (!categoryData.id && !categoryData.categoryId) {
@@ -285,6 +286,7 @@ export async function saveProductInFirestore(productData, imageFile = null) {
       'Trim stems diagonally and place in fresh cool water.',
       'Keep away from direct sunlight and warm drafts.',
     ],
+    ...(productData.branch ? { branch: productData.branch } : {}),
     updatedAt: serverTimestamp(),
   };
 
@@ -347,13 +349,24 @@ export async function saveShopSettings(settings) {
   const targetDb = adminDb || db;
   const payload = {
     shopName: String(settings.shopName || 'ART SWARAJ FLOWERS').trim(),
-    sangliAddress: String(settings.sangliAddress || '').trim(),
-    shopAddress: String(settings.shopAddress || '').trim(), // Goa shop address
-    shopLatitude: settings.shopLatitude !== '' ? Number(settings.shopLatitude) : null,
-    shopLongitude: settings.shopLongitude !== '' ? Number(settings.shopLongitude) : null,
-    deliveryRadiusKm: Number(settings.deliveryRadiusKm || 20),
     updatedAt: serverTimestamp(),
   };
+
+  if (settings.branch === 'sangli') {
+    payload.sangliAddress = String(settings.sangliAddress || '').trim();
+  } else if (settings.branch === 'goa') {
+    payload.shopAddress = String(settings.shopAddress || '').trim();
+    payload.shopLatitude = settings.shopLatitude !== '' ? Number(settings.shopLatitude) : null;
+    payload.shopLongitude = settings.shopLongitude !== '' ? Number(settings.shopLongitude) : null;
+    payload.deliveryRadiusKm = Number(settings.deliveryRadiusKm || 20);
+  } else {
+    payload.sangliAddress = String(settings.sangliAddress || '').trim();
+    payload.shopAddress = String(settings.shopAddress || '').trim();
+    payload.shopLatitude = settings.shopLatitude !== '' ? Number(settings.shopLatitude) : null;
+    payload.shopLongitude = settings.shopLongitude !== '' ? Number(settings.shopLongitude) : null;
+    payload.deliveryRadiusKm = Number(settings.deliveryRadiusKm || 20);
+  }
+
   await setDoc(doc(targetDb, 'adminSettings', 'storeConfig'), payload, { merge: true });
   return payload;
 }
@@ -493,6 +506,7 @@ export async function createContactInquiry(inquiryData) {
     phone: String(inquiryData.phone || '').trim(),
     topic: String(inquiryData.topic || 'General Inquiry').trim(),
     message: String(inquiryData.message || '').trim(),
+    ...(inquiryData.branch ? { branch: String(inquiryData.branch).trim().toLowerCase() } : {}),
     status: 'New',
     createdAt: serverTimestamp(),
   };
@@ -560,6 +574,7 @@ export async function fetchAdminDashboardData() {
     categoriesSnap,
     usersSnap,
     inquiriesSnap,
+    adminsSnap,
     settingsSnap,
     contentSnap,
   ] = await Promise.all([
@@ -568,6 +583,7 @@ export async function fetchAdminDashboardData() {
     getDocs(collection(targetDb, 'categories')),
     getDocs(collection(targetDb, 'users')),
     getDocs(collection(targetDb, 'inquiries')),
+    getDocs(collection(targetDb, 'admins')).catch(() => ({ docs: [] })),
     getDoc(doc(targetDb, 'adminSettings', 'storeConfig')),
     getDoc(doc(targetDb, 'siteContent', 'main')),
   ]);
@@ -582,6 +598,7 @@ export async function fetchAdminDashboardData() {
       .sort((a, b) => Number(a.order ?? 99) - Number(b.order ?? 99)),
     users: usersSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(sortByCreatedDesc),
     inquiries: inquiriesSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(sortByCreatedDesc),
+    admins: adminsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
     settings: mergeShopSettings(settingsSnap.exists() ? settingsSnap.data() : null),
     siteContent: contentSnap.exists() ? contentSnap.data() : null,
   };

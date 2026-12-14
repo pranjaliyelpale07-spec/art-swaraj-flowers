@@ -18,10 +18,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Admins allowlist: managed strictly via Firebase Admin SDK
+    // Admins allowlist: existing verified admins can manage Sangli & Goa branch admin accounts
     match /admins/{adminId} {
       allow read: if isOwner(adminId) || isAdmin();
-      allow write: if false;
+      allow create, update: if isAdmin()
+        && request.resource.data.uid == adminId
+        && request.resource.data.role == 'admin'
+        && (!('branch' in request.resource.data) || request.resource.data.branch in ['sangli', 'goa', 'all']);
+      allow delete: if isAdmin() && adminId != request.auth.uid;
     }
 
     // Customer profiles: owners can read/create/update basic fields without elevating roles

@@ -128,6 +128,38 @@ export default function App() {
                   }
                 />
                 <Route
+                  path="/admin/sangli/login"
+                  element={
+                    <StorefrontLayout>
+                      <AdminLogin initialBranch="sangli" />
+                    </StorefrontLayout>
+                  }
+                />
+                <Route
+                  path="/admin/goa/login"
+                  element={
+                    <StorefrontLayout>
+                      <AdminLogin initialBranch="goa" />
+                    </StorefrontLayout>
+                  }
+                />
+                <Route
+                  path="/admin/sangli"
+                  element={
+                    <AdminProtectedRoute requiredBranch="sangli">
+                      <AdminDashboard branchOverride="sangli" />
+                    </AdminProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/admin/goa"
+                  element={
+                    <AdminProtectedRoute requiredBranch="goa">
+                      <AdminDashboard branchOverride="goa" />
+                    </AdminProtectedRoute>
+                  }
+                />
+                <Route
                   path="/admin"
                   element={
                     <AdminProtectedRoute>

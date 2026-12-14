@@ -34,8 +34,8 @@ export function CustomerProtectedRoute({ children }) {
   return children;
 }
 
-export function AdminProtectedRoute({ children }) {
-  const { adminUser, isAdmin, adminLoading } = useAuth();
+export function AdminProtectedRoute({ children, requiredBranch = null }) {
+  const { adminUser, adminProfile, adminBranch, isAdmin, adminLoading } = useAuth();
   const location = useLocation();
 
   if (adminLoading) {
@@ -43,11 +43,41 @@ export function AdminProtectedRoute({ children }) {
   }
 
   if (!adminUser || !isAdmin) {
+    const loginPath =
+      requiredBranch === 'goa'
+        ? '/admin/goa/login'
+        : requiredBranch === 'sangli'
+          ? '/admin/sangli/login'
+          : '/admin/login';
     return (
       <Navigate
-        to="/admin/login"
+        to={loginPath}
         replace
         state={{ from: `${location.pathname}${location.search}` }}
+      />
+    );
+  }
+
+  const assignedBranch = adminProfile?.branch;
+  if (
+    requiredBranch &&
+    assignedBranch &&
+    assignedBranch !== 'all' &&
+    assignedBranch !== requiredBranch
+  ) {
+    return (
+      <Navigate
+        to={assignedBranch === 'goa' ? '/admin/goa' : '/admin/sangli'}
+        replace
+      />
+    );
+  }
+
+  if (requiredBranch && (!assignedBranch || assignedBranch === 'all') && adminBranch !== requiredBranch) {
+    return (
+      <Navigate
+        to={adminBranch === 'goa' ? '/admin/goa' : '/admin/sangli'}
+        replace
       />
     );
   }

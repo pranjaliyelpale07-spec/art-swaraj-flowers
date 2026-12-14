@@ -53,6 +53,7 @@ if (isFirebaseConfigured) {
 }
 
 export {
+  firebaseConfig,
   app,
   auth,
   db,

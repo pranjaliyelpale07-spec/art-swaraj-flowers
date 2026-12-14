@@ -11,6 +11,7 @@ import {
   Flower2,
   FolderKanban,
   IndianRupee,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   MapPin,
@@ -29,7 +30,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useAuth } from '../Context/AuthContext';
+import { formatAdminIdentity, useAuth } from '../Context/AuthContext';
 import { useStore } from '../Context/StoreContext';
 import { useToast } from '../Context/ToastContext';
 import {
@@ -95,12 +96,27 @@ function formatTimestamp(ts) {
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-export default function AdminDashboard() {
+export default function AdminDashboard({ branchOverride = null }) {
+  const {
+    adminUser,
+    adminProfile,
+    adminBranch,
+    saveBranchAdminCredential,
+    logoutAdmin,
+    isFirebaseConfigured,
+  } = useAuth();
+  const activeBranch =
+    branchOverride === 'goa' || branchOverride === 'sangli'
+      ? branchOverride
+      : adminBranch === 'goa'
+        ? 'goa'
+        : 'sangli';
+  const branchLabel = activeBranch === 'goa' ? 'Goa' : 'Sangli';
+
   usePageTitle(
-    'Admin Dashboard',
-    'ART SWARAJ FLOWERS administration, categories, products, website CMS, and 20 KM delivery settings.'
+    `${branchLabel} Admin Dashboard`,
+    `ART SWARAJ FLOWERS ${branchLabel} administration, orders, inquiries, and branch settings.`
   );
-  const { adminUser, logoutAdmin, isFirebaseConfigured } = useAuth();
   const { refreshStore } = useStore();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -116,8 +132,16 @@ export default function AdminDashboard() {
   const [categories, setCategories] = useState([]);
   const [users, setUsers] = useState([]);
   const [inquiries, setInquiries] = useState([]);
+  const [branchAdmins, setBranchAdmins] = useState([]);
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [adminCategoryFilter, setAdminCategoryFilter] = useState('All');
+
+  // Branch Admin Credentials Form (Firebase Auth)
+  const [credForms, setCredForms] = useState({
+    sangli: { username: '', currentPassword: '', newPassword: '' },
+    goa: { username: '', currentPassword: '', newPassword: '' },
+  });
+  const [savingCredBranch, setSavingCredBranch] = useState('');
 
   // Product Form Modal
   const [productModalOpen, setProductModalOpen] = useState(false);
@@ -201,6 +225,22 @@ export default function AdminDashboard() {
       setCategories(data.categories || []);
       setUsers(data.users || []);
       setInquiries(data.inquiries || []);
+      const adminsList = data.admins || [];
+      setBranchAdmins(adminsList);
+      const sangliAdm = adminsList.find((a) => a.branch === 'sangli');
+      const goaAdm = adminsList.find((a) => a.branch === 'goa');
+      setCredForms((prev) => ({
+        sangli: {
+          ...prev.sangli,
+          username: sangliAdm
+            ? formatAdminIdentity(sangliAdm.email, sangliAdm)
+            : prev.sangli.username,
+        },
+        goa: {
+          ...prev.goa,
+          username: goaAdm ? formatAdminIdentity(goaAdm.email, goaAdm) : prev.goa.username,
+        },
+      }));
 
       if (data.siteContent) {
         setCmsForm({ ...DEFAULT_SITE_CONTENT, ...data.siteContent });
@@ -228,20 +268,55 @@ export default function AdminDashboard() {
     loadDashboard();
   }, [loadDashboard]);
 
+  const getOrderBranch = useCallback((order) => {
+    const cityVal = String(order.city || '').trim().toLowerCase();
+    if (cityVal === 'goa') return 'goa';
+    if (cityVal === 'sangli') return 'sangli';
+    return String(order.deliveryAddress || '').toLowerCase().includes('goa') ? 'goa' : 'sangli';
+  }, []);
+
+  const getInquiryBranch = useCallback((inq) => {
+    const bVal = String(inq.branch || '').trim().toLowerCase();
+    if (bVal === 'goa' || bVal === 'sangli') return bVal;
+    const combined = `${inq.topic || ''} ${inq.message || ''}`.toLowerCase();
+    if (combined.includes('goa')) return 'goa';
+    return 'sangli';
+  }, []);
+
+  const branchOrders = useMemo(
+    () => orders.filter((o) => getOrderBranch(o) === activeBranch),
+    [orders, activeBranch, getOrderBranch]
+  );
+
+  const branchInquiries = useMemo(
+    () => inquiries.filter((inq) => getInquiryBranch(inq) === activeBranch),
+    [inquiries, activeBranch, getInquiryBranch]
+  );
+
+  const branchCategories = useMemo(
+    () => categories.filter((c) => !c.branch || c.branch === 'all' || c.branch === activeBranch),
+    [categories, activeBranch]
+  );
+
+  const branchProducts = useMemo(
+    () => products.filter((p) => !p.branch || p.branch === 'all' || p.branch === activeBranch),
+    [products, activeBranch]
+  );
+
   const metrics = useMemo(() => {
-    const activeOrders = orders.filter(
+    const activeOrders = branchOrders.filter(
       (o) => o.orderStatus !== 'Cancelled' && o.orderStatus !== 'Rejected'
     );
     const totalRevenue = activeOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
-    const totalOrders = orders.length;
+    const totalOrders = branchOrders.length;
     const totalFlowersSold = activeOrders.reduce(
       (s, o) => s + (o.items || []).reduce((acc, it) => acc + Number(it.quantity || 0), 0),
       0
     );
-    const totalProducts = products.length;
+    const totalProducts = branchProducts.length;
     const pendingPayments = activeOrders.filter((o) => o.paymentStatus === 'Pending').length;
     const completedPayments = activeOrders.filter((o) => o.paymentStatus === 'Paid').length;
-    const inquiriesCount = inquiries.length;
+    const inquiriesCount = branchInquiries.length;
 
     return {
       totalRevenue,
@@ -252,33 +327,35 @@ export default function AdminDashboard() {
       completedPayments,
       inquiriesCount,
     };
-  }, [orders, products, inquiries]);
+  }, [branchOrders, branchProducts, branchInquiries]);
 
   const customerRows = useMemo(() => {
-    return users.map((u) => {
-      const custOrders = orders.filter((o) => o.customerId === u.uid);
-      const totalSpend = custOrders
-        .filter((o) => o.orderStatus !== 'Cancelled' && o.orderStatus !== 'Rejected')
-        .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
-      return {
-        ...u,
-        totalOrders: custOrders.length,
-        totalSpend,
-      };
-    });
-  }, [users, orders]);
+    return users
+      .map((u) => {
+        const custOrders = branchOrders.filter((o) => o.customerId === u.uid);
+        const totalSpend = custOrders
+          .filter((o) => o.orderStatus !== 'Cancelled' && o.orderStatus !== 'Rejected')
+          .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+        return {
+          ...u,
+          totalOrders: custOrders.length,
+          totalSpend,
+        };
+      })
+      .filter((c) => c.totalOrders > 0 || c.branch === activeBranch);
+  }, [users, branchOrders, activeBranch]);
 
   const filteredAdminProducts = useMemo(() => {
-    if (adminCategoryFilter === 'All') return products;
-    return products.filter(
+    if (adminCategoryFilter === 'All') return branchProducts;
+    return branchProducts.filter(
       (p) => (p.category || '').toLowerCase() === adminCategoryFilter.toLowerCase()
     );
-  }, [products, adminCategoryFilter]);
+  }, [branchProducts, adminCategoryFilter]);
 
   const availableCategoryNames = useMemo(() => {
-    const list = categories.length ? categories : STATIC_CATEGORIES;
+    const list = branchCategories.length ? branchCategories : STATIC_CATEGORIES;
     return list.map((c) => c.name);
-  }, [categories]);
+  }, [branchCategories]);
 
   const handleSyncAllStarterData = async () => {
     setSyncingAll(true);
@@ -338,6 +415,7 @@ export default function AdminDashboard() {
         {
           id: editingCategory?.id,
           ...categoryForm,
+          branch: editingCategory?.branch || activeBranch,
         },
         catImageFile
       );
@@ -415,6 +493,7 @@ export default function AdminDashboard() {
         {
           id: editingProduct?.id,
           ...productForm,
+          branch: editingProduct?.branch || activeBranch,
           soldCount: editingProduct?.soldCount || 0,
         },
         imageFile
@@ -544,29 +623,30 @@ export default function AdminDashboard() {
 
   const handleSaveShopSettings = async (e) => {
     e.preventDefault();
-    const hasGoaCoords =
-      settingsForm.shopLatitude !== '' || settingsForm.shopLongitude !== '';
-    const lat = Number(settingsForm.shopLatitude);
-    const lng = Number(settingsForm.shopLongitude);
+    if (activeBranch === 'sangli') {
+      if (!settingsForm.sangliAddress.trim()) {
+        showToast('Enter your Sangli boutique address.', 'error');
+        return;
+      }
+    } else {
+      const lat = Number(settingsForm.shopLatitude);
+      const lng = Number(settingsForm.shopLongitude);
+      if (!settingsForm.shopAddress.trim() || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+        showToast(
+          'Enter Goa shop address, latitude, and longitude to enable 20 KM delivery check for Goa.',
+          'error'
+        );
+        return;
+      }
+    }
 
-    if (!settingsForm.sangliAddress.trim() && !settingsForm.shopAddress.trim()) {
-      showToast('Enter at least one boutique address (Sangli or Goa).', 'error');
-      return;
-    }
-    if (
-      (settingsForm.shopAddress.trim() || hasGoaCoords) &&
-      (!settingsForm.shopAddress.trim() || !Number.isFinite(lat) || !Number.isFinite(lng))
-    ) {
-      showToast(
-        'Enter Goa shop address, latitude, and longitude to enable 20 KM delivery check for Goa.',
-        'error'
-      );
-      return;
-    }
     setSavingSettings(true);
     try {
-      await saveShopSettings(settingsForm);
-      showToast('Sangli & Goa shop location settings saved.');
+      await saveShopSettings({
+        ...settingsForm,
+        branch: activeBranch,
+      });
+      showToast(`${branchLabel} shop location settings saved to Firebase.`);
       await Promise.all([loadDashboard(), refreshStore()]);
     } catch (err) {
       showToast(err.message || 'Failed to save shop settings.', 'error');
@@ -575,9 +655,41 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleSaveBranchCredential = async (targetBranch) => {
+    const formVal = credForms[targetBranch];
+    if (!formVal.username.trim() || !formVal.newPassword || formVal.newPassword.length < 6) {
+      showToast(
+        `Enter a ${targetBranch === 'goa' ? 'Goa' : 'Sangli'} username/email and password (minimum 6 characters).`,
+        'error'
+      );
+      return;
+    }
+    setSavingCredBranch(targetBranch);
+    try {
+      const res = await saveBranchAdminCredential({
+        targetBranch,
+        newUsernameOrEmail: formVal.username,
+        newPassword: formVal.newPassword,
+        currentPassword: formVal.currentPassword,
+      });
+      showToast(
+        `${targetBranch === 'goa' ? 'Goa' : 'Sangli'} Dashboard credentials (${res.username}) saved in Firebase Authentication!`
+      );
+      setCredForms((prev) => ({
+        ...prev,
+        [targetBranch]: { ...prev[targetBranch], currentPassword: '', newPassword: '' },
+      }));
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message || 'Could not update branch credentials.', 'error');
+    } finally {
+      setSavingCredBranch('');
+    }
+  };
+
   const handleAdminLogout = async () => {
     await logoutAdmin();
-    navigate('/admin/login');
+    navigate(activeBranch === 'goa' ? '/admin/goa/login' : '/admin/sangli/login');
   };
 
   const kpiCards = [
@@ -614,7 +726,7 @@ export default function AdminDashboard() {
                 ART SWARAJ
               </p>
               <p className="text-[10px] uppercase tracking-[0.2em] text-[#D96C91] font-semibold">
-                Admin Atelier
+                {branchLabel} Admin Dashboard
               </p>
             </div>
           </Link>
@@ -642,7 +754,9 @@ export default function AdminDashboard() {
           </nav>
 
           <div className="mt-4 border-t border-[#F0D6DF] pt-4 space-y-2">
-            <p className="truncate text-xs text-[#6E5B5B] px-2">{adminUser?.email}</p>
+            <p className="truncate text-xs text-[#6E5B5B] px-2">
+              {formatAdminIdentity(adminUser?.email, adminProfile)}
+            </p>
             <button
               type="button"
               onClick={handleAdminLogout}
@@ -673,7 +787,7 @@ export default function AdminDashboard() {
               >
                 <div className="flex items-center justify-between border-b border-[#F0D6DF] pb-4">
                   <span className="font-display text-xl font-semibold text-[#352A2A]">
-                    Admin Menu
+                    {branchLabel} Admin Menu
                   </span>
                   <button
                     type="button"
@@ -731,11 +845,17 @@ export default function AdminDashboard() {
                 <Menu className="h-5 w-5" />
               </button>
               <div>
-                <h1 className="font-display text-xl sm:text-2xl font-semibold text-[#352A2A]">
-                  {TABS.find((t) => t.id === activeTab)?.label}
-                </h1>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="font-display text-xl sm:text-2xl font-semibold text-[#352A2A]">
+                    {TABS.find((t) => t.id === activeTab)?.label}
+                  </h1>
+                  <span className="rounded-full bg-[#F8DDE5] px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#B84D72]">
+                    {branchLabel} Branch
+                  </span>
+                </div>
                 <p className="text-[11px] text-[#6E5B5B]">
-                  {categories.length} Categories &bull; {products.length} Products in Firebase
+                  {branchCategories.length} Categories &bull; {branchProducts.length} Products &bull;{' '}
+                  {branchOrders.length} {branchLabel} Orders
                 </p>
               </div>
             </div>
@@ -813,7 +933,7 @@ export default function AdminDashboard() {
                   })}
                 </div>
 
-                <SalesCharts orders={orders} products={products} />
+                <SalesCharts orders={branchOrders} products={branchProducts} />
               </motion.div>
             )}
 
@@ -823,7 +943,7 @@ export default function AdminDashboard() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                      Flower Categories ({categories.length})
+                      {branchLabel} Categories ({branchCategories.length})
                     </h2>
                     <p className="text-xs text-[#6E5B5B]">
                       All categories stored in Firebase <code className="rounded bg-white px-1">categories/</code> — changes update Home, Shop, Navbar &amp; Footer.
@@ -840,8 +960,8 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
-                  {categories.map((cat) => {
-                    const countInCat = products.filter(
+                  {branchCategories.map((cat) => {
+                    const countInCat = branchProducts.filter(
                       (p) => (p.category || '').toLowerCase() === (cat.name || '').toLowerCase()
                     ).length;
                     return (
@@ -912,7 +1032,7 @@ export default function AdminDashboard() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                      Floral Catalog ({filteredAdminProducts.length} / {products.length})
+                      {branchLabel} Floral Catalog ({filteredAdminProducts.length} / {branchProducts.length})
                     </h2>
                     <p className="text-xs text-[#6E5B5B]">
                       All products stored in Firebase <code className="rounded bg-white px-1">products/</code>.
@@ -1241,10 +1361,12 @@ export default function AdminDashboard() {
             {activeTab === 'orders' && (
               <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
                 <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                  Customer Orders ({orders.length})
+                  {branchLabel} Orders ({branchOrders.length})
                 </h2>
-                {orders.length === 0 ? (
-                  <p className="mt-4 text-sm text-[#6E5B5B]">No orders recorded in Firestore yet.</p>
+                {branchOrders.length === 0 ? (
+                  <p className="mt-4 text-sm text-[#6E5B5B]">
+                    No {branchLabel} orders recorded in Firestore yet.
+                  </p>
                 ) : (
                   <div className="mt-5 overflow-x-auto">
                     <table className="w-full min-w-[920px] text-left text-xs sm:text-sm">
@@ -1262,7 +1384,7 @@ export default function AdminDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F0D6DF]/60">
-                        {orders.map((order) => {
+                        {branchOrders.map((order) => {
                           const totalQty = (order.items || []).reduce(
                             (s, i) => s + Number(i.quantity || 0),
                             0
@@ -1331,15 +1453,15 @@ export default function AdminDashboard() {
               <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                    Payment Ledger
+                    {branchLabel} Payment Ledger
                   </h2>
                   <span className="rounded-full bg-[#FFF9F2] border border-[#F0D6DF] px-3 py-1 text-xs font-medium text-[#6E5B5B]">
                     Paid statuses require server-side verification
                   </span>
                 </div>
 
-                {orders.length === 0 ? (
-                  <p className="text-sm text-[#6E5B5B]">No payment records yet.</p>
+                {branchOrders.length === 0 ? (
+                  <p className="text-sm text-[#6E5B5B]">No {branchLabel} payment records yet.</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[720px] text-left text-xs sm:text-sm">
@@ -1354,7 +1476,7 @@ export default function AdminDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F0D6DF]/60">
-                        {orders.map((order) => (
+                        {branchOrders.map((order) => (
                           <tr key={order.id}>
                             <td className="py-3.5 pr-4 font-semibold text-[#352A2A]">
                               {order.customerName}
@@ -1387,10 +1509,12 @@ export default function AdminDashboard() {
             {activeTab === 'customers' && (
               <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
                 <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                  Registered Customers ({customerRows.length})
+                  {branchLabel} Customers ({customerRows.length})
                 </h2>
                 {customerRows.length === 0 ? (
-                  <p className="mt-4 text-sm text-[#6E5B5B]">No registered customer accounts yet.</p>
+                  <p className="mt-4 text-sm text-[#6E5B5B]">
+                    No {branchLabel} customer orders yet.
+                  </p>
                 ) : (
                   <div className="mt-5 overflow-x-auto">
                     <table className="w-full min-w-[700px] text-left text-xs sm:text-sm">
@@ -1430,11 +1554,11 @@ export default function AdminDashboard() {
             {activeTab === 'inquiries' && (
               <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-5 sm:p-6 backdrop-blur-md shadow-sm">
                 <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                  Customer Inquiries ({inquiries.length})
+                  {branchLabel} Customer Inquiries ({branchInquiries.length})
                 </h2>
-                {inquiries.length === 0 ? (
+                {branchInquiries.length === 0 ? (
                   <p className="mt-4 text-sm text-[#6E5B5B]">
-                    No customer inquiries submitted yet. Inquiries submitted on the Contact Us page will appear here.
+                    No {branchLabel} customer inquiries submitted yet.
                   </p>
                 ) : (
                   <div className="mt-5 overflow-x-auto">
@@ -1451,7 +1575,7 @@ export default function AdminDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F0D6DF]/60">
-                        {inquiries.map((inq) => (
+                        {branchInquiries.map((inq) => (
                           <tr key={inq.id}>
                             <td className="py-3.5 pr-4 font-semibold text-[#352A2A]">
                               {inq.name}
@@ -1505,165 +1629,300 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {/* SHOP LOCATIONS & GOA 20 KM DELIVERY SETTINGS */}
+            {/* BRANCH SHOP LOCATION & ADMIN CREDENTIALS */}
             {activeTab === 'settings' && (
-              <form
-                onSubmit={handleSaveShopSettings}
-                className="max-w-2xl rounded-3xl border border-[#F0D6DF] bg-white/90 p-6 sm:p-8 backdrop-blur-md shadow-sm space-y-6"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
-                      Sangli &amp; Goa Shop Locations
-                    </h2>
-                    <p className="text-xs text-[#6E5B5B]">
-                      Sangli orders go through directly for any Sangli address. Goa orders verify 20 KM delivery radius using the Goa boutique coordinates below.
-                    </p>
+              <div className="space-y-6 max-w-3xl">
+                <form
+                  onSubmit={handleSaveShopSettings}
+                  className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-6 sm:p-8 backdrop-blur-md shadow-sm space-y-6"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-2xl font-semibold text-[#352A2A]">
+                        {branchLabel} Shop Location Settings
+                      </h2>
+                      <p className="text-xs text-[#6E5B5B]">
+                        {activeBranch === 'sangli'
+                          ? 'Configure your Sangli boutique address. Sangli orders proceed directly without radius checks.'
+                          : 'Configure your Goa boutique address and 20 KM delivery radius coordinates.'}
+                      </p>
+                    </div>
+                    {activeBranch === 'goa' && (
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={handleUseCurrentShopGps}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[#F8DDE5] px-4 py-2 text-xs font-semibold text-[#352A2A] hover:bg-[#D96C91] hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Navigation className="h-3.5 w-3.5" />
+                          Use Goa GPS
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleFindShopCoordsFromAddress}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF] bg-white px-4 py-2 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] transition-colors cursor-pointer"
+                        >
+                          <MapPin className="h-3.5 w-3.5 text-[#D96C91]" />
+                          Find Goa Coords
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={handleUseCurrentShopGps}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[#F8DDE5] px-4 py-2 text-xs font-semibold text-[#352A2A] hover:bg-[#D96C91] hover:text-white transition-colors cursor-pointer"
-                    >
-                      <Navigation className="h-3.5 w-3.5" />
-                      Use Goa GPS
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleFindShopCoordsFromAddress}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-[#F0D6DF] bg-white px-4 py-2 text-xs font-semibold text-[#352A2A] hover:border-[#D96C91] transition-colors cursor-pointer"
-                    >
-                      <MapPin className="h-3.5 w-3.5 text-[#D96C91]" />
-                      Find Goa Coords
-                    </button>
-                  </div>
-                </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-[#352A2A]">Shop Name</label>
-                  <input
-                    type="text"
-                    value={settingsForm.shopName}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, shopName: e.target.value })}
-                    className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
-                  />
-                </div>
-
-                <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/40 p-4 space-y-2">
-                  <label className="block text-xs font-semibold text-[#352A2A]">
-                    1. Sangli Boutique Address
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={settingsForm.sangliAddress}
-                    onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, sangliAddress: e.target.value })
-                    }
-                    placeholder="Enter your Sangli shop street address"
-                    className="w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
-                  />
-                  <p className="text-[11px] text-[#6E5B5B]">
-                    Customers selecting Sangli at checkout can place orders directly without GPS/radius checks.
-                  </p>
-                </div>
-
-                <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/40 p-4 space-y-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[#352A2A]">
-                      2. Goa Boutique Address (20 KM Delivery Zone)
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={settingsForm.shopAddress}
+                    <label className="block text-xs font-semibold text-[#352A2A]">Shop Name</label>
+                    <input
+                      type="text"
+                      value={settingsForm.shopName}
                       onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, shopAddress: e.target.value })
+                        setSettingsForm({ ...settingsForm, shopName: e.target.value })
                       }
-                      placeholder="Shop No. 4, Jackfern Appts, opp. Multipurpose School, Borda, Margao, Goa 403601"
-                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
+                      className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/60 px-4 py-3 text-sm"
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#352A2A]">
-                      Paste Google Maps Link or Coordinates (Optional)
-                    </label>
-                    <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
-                      <input
-                        type="text"
-                        value={goaMapsInput}
-                        onChange={(e) => setGoaMapsInput(e.target.value)}
-                        placeholder="https://www.google.com/maps/.../@15.2850,73.9745... or 15.2850, 73.9745"
-                        className="flex-1 rounded-2xl border border-[#F0D6DF] bg-white px-4 py-2.5 text-xs sm:text-sm"
+                  {activeBranch === 'sangli' ? (
+                    <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/40 p-4 space-y-2">
+                      <label className="block text-xs font-semibold text-[#352A2A]">
+                        Sangli Boutique Address *
+                      </label>
+                      <textarea
+                        rows={2}
+                        required
+                        value={settingsForm.sangliAddress}
+                        onChange={(e) =>
+                          setSettingsForm({ ...settingsForm, sangliAddress: e.target.value })
+                        }
+                        placeholder="Enter your Sangli shop street address"
+                        className="w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
                       />
-                      <button
-                        type="button"
-                        onClick={handleExtractGoaMapsLink}
-                        className="rounded-2xl bg-[#352A2A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#D96C91] transition-colors cursor-pointer"
-                      >
-                        Extract Pin
-                      </button>
+                      <p className="text-[11px] text-[#6E5B5B]">
+                        Customers selecting Sangli at checkout can place orders directly without GPS/radius checks.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/40 p-4 space-y-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#352A2A]">
+                          Goa Boutique Address (20 KM Delivery Zone) *
+                        </label>
+                        <textarea
+                          rows={2}
+                          required
+                          value={settingsForm.shopAddress}
+                          onChange={(e) =>
+                            setSettingsForm({ ...settingsForm, shopAddress: e.target.value })
+                          }
+                          placeholder="Shop No. 4, Jackfern Appts, opp. Multipurpose School, Borda, Margao, Goa 403601"
+                          className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#352A2A]">
+                          Paste Google Maps Link or Coordinates (Optional)
+                        </label>
+                        <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
+                          <input
+                            type="text"
+                            value={goaMapsInput}
+                            onChange={(e) => setGoaMapsInput(e.target.value)}
+                            placeholder="https://www.google.com/maps/.../@15.2850,73.9745... or 15.2850, 73.9745"
+                            className="flex-1 rounded-2xl border border-[#F0D6DF] bg-white px-4 py-2.5 text-xs sm:text-sm"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleExtractGoaMapsLink}
+                            className="rounded-2xl bg-[#352A2A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#D96C91] transition-colors cursor-pointer"
+                          >
+                            Extract Pin
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#352A2A]">
+                            Goa Latitude *
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            required
+                            value={settingsForm.shopLatitude}
+                            onChange={(e) =>
+                              setSettingsForm({ ...settingsForm, shopLatitude: e.target.value })
+                            }
+                            placeholder="Latitude"
+                            className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#352A2A]">
+                            Goa Longitude *
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            required
+                            value={settingsForm.shopLongitude}
+                            onChange={(e) =>
+                              setSettingsForm({ ...settingsForm, shopLongitude: e.target.value })
+                            }
+                            placeholder="Longitude"
+                            className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#352A2A]">
+                            Goa Radius (KM)
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="100"
+                            value={settingsForm.deliveryRadiusKm}
+                            onChange={(e) =>
+                              setSettingsForm({ ...settingsForm, deliveryRadiusKm: e.target.value })
+                            }
+                            className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="inline-flex items-center gap-2 rounded-full bg-[#D96C91] px-7 py-3.5 text-sm font-semibold text-white shadow-md hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>
+                      {savingSettings ? 'Saving...' : `Save ${branchLabel} Configuration`}
+                    </span>
+                  </button>
+                </form>
+
+                {/* Branch Admin Login Credentials (Firebase Authentication) */}
+                <div className="rounded-3xl border border-[#F0D6DF] bg-white/90 p-6 sm:p-8 backdrop-blur-md shadow-sm space-y-5">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#F8DDE5] text-[#D96C91]">
+                      <KeyRound className="h-5 w-5" />
+                    </span>
+                    <div>
+                      <h3 className="font-display text-2xl font-semibold text-[#352A2A]">
+                        Sangli &amp; Goa Dashboard Login Credentials
+                      </h3>
+                      <p className="text-xs text-[#6E5B5B]">
+                        Set or change separate usernames &amp; passwords for Sangli Dashboard and Goa Dashboard. Both accounts are saved directly in Firebase Authentication.
+                      </p>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-[#352A2A]">
-                        Goa Latitude
-                      </label>
-                      <input
-                        type="number"
-                        step="any"
-                        value={settingsForm.shopLatitude}
-                        onChange={(e) =>
-                          setSettingsForm({ ...settingsForm, shopLatitude: e.target.value })
-                        }
-                        placeholder="Latitude"
-                        className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-[#352A2A]">
-                        Goa Longitude
-                      </label>
-                      <input
-                        type="number"
-                        step="any"
-                        value={settingsForm.shopLongitude}
-                        onChange={(e) =>
-                          setSettingsForm({ ...settingsForm, shopLongitude: e.target.value })
-                        }
-                        placeholder="Longitude"
-                        className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-[#352A2A]">
-                        Goa Radius (KM)
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="100"
-                        value={settingsForm.deliveryRadiusKm}
-                        onChange={(e) =>
-                          setSettingsForm({ ...settingsForm, deliveryRadiusKm: e.target.value })
-                        }
-                        className="mt-1.5 w-full rounded-2xl border border-[#F0D6DF] bg-white px-4 py-3 text-sm"
-                      />
-                    </div>
+                  <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                    {['sangli', 'goa'].map((targetBranchKey) => {
+                      const label = targetBranchKey === 'goa' ? 'Goa Dashboard' : 'Sangli Dashboard';
+                      const savedAdm = branchAdmins.find((a) => a.branch === targetBranchKey);
+                      const isSavingThis = savingCredBranch === targetBranchKey;
+                      return (
+                        <div
+                          key={targetBranchKey}
+                          className="rounded-2xl border border-[#F0D6DF] bg-[#FFF9F2]/50 p-4 space-y-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-semibold text-[#352A2A]">{label}</p>
+                            <span className="rounded-full bg-white border border-[#F0D6DF] px-2.5 py-0.5 text-[11px] font-medium text-[#6E5B5B]">
+                              {savedAdm
+                                ? `Saved: ${formatAdminIdentity(savedAdm.email, savedAdm)}`
+                                : 'Not set yet'}
+                            </span>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#352A2A]">
+                              Username or Email *
+                            </label>
+                            <input
+                              type="text"
+                              value={credForms[targetBranchKey].username}
+                              onChange={(e) =>
+                                setCredForms((prev) => ({
+                                  ...prev,
+                                  [targetBranchKey]: {
+                                    ...prev[targetBranchKey],
+                                    username: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder={
+                                targetBranchKey === 'goa' ? 'e.g., goa_admin' : 'e.g., sangli_admin'
+                              }
+                              className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-white px-3 py-2 text-xs sm:text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#352A2A]">
+                              New Password (min 6 chars) *
+                            </label>
+                            <input
+                              type="password"
+                              value={credForms[targetBranchKey].newPassword}
+                              onChange={(e) =>
+                                setCredForms((prev) => ({
+                                  ...prev,
+                                  [targetBranchKey]: {
+                                    ...prev[targetBranchKey],
+                                    newPassword: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder="Enter new password"
+                              className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-white px-3 py-2 text-xs sm:text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#6E5B5B]">
+                              Current Password (only if updating same username&apos;s password)
+                            </label>
+                            <input
+                              type="password"
+                              value={credForms[targetBranchKey].currentPassword}
+                              onChange={(e) =>
+                                setCredForms((prev) => ({
+                                  ...prev,
+                                  [targetBranchKey]: {
+                                    ...prev[targetBranchKey],
+                                    currentPassword: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder="Optional unless keeping same username"
+                              className="mt-1 w-full rounded-xl border border-[#F0D6DF] bg-white px-3 py-2 text-xs sm:text-sm"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(savingCredBranch)}
+                            onClick={() => handleSaveBranchCredential(targetBranchKey)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-full bg-[#352A2A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#D96C91] disabled:opacity-60 transition-colors cursor-pointer"
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            <span>
+                              {isSavingThis
+                                ? 'Saving in Firebase...'
+                                : `Save ${label} Login`}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-
-                <button
-                  type="submit"
-                  disabled={savingSettings}
-                  className="inline-flex items-center gap-2 rounded-full bg-[#D96C91] px-7 py-3.5 text-sm font-semibold text-white shadow-md hover:bg-[#B84D72] disabled:opacity-60 cursor-pointer"
-                >
-                  <Save className="h-4 w-4" />
-                  <span>{savingSettings ? 'Saving...' : 'Save Store Configuration'}</span>
-                </button>
-              </form>
+              </div>
             )}
           </main>
         </div>
